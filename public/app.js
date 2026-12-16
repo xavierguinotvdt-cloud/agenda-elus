@@ -83,7 +83,7 @@
       h('img', { src: '/logo.png', alt: 'Ville de Tonnerre' }),
       h('h1', { style: 'font-size:24px;font-weight:800' }, 'Agenda des élus'),
       h('p', { class: 'muted', style: 'margin:0' }, 'Ville de Tonnerre'),
-      S.portail ? h('a', { class: 'btn', href: `${S.portail}/go/agenda` }, 'Se connecter avec le Portail Tonnerre') : null,
+      S.portail ? h('a', { class: 'btn', href: `${S.portail}/go/${encodeURIComponent(S.appId)}` }, 'Se connecter avec le Portail Tonnerre') : null,
       h('p', { class: 'muted small', style: 'margin:0' }, S.portail ? 'ou recevez un lien de connexion par courriel :' : 'Recevez un lien de connexion par courriel :'),
       msg,
       h('form', { style: 'display:flex;flex-direction:column;gap:10px', onsubmit: async (e) => {
@@ -376,7 +376,7 @@
 
   /* ---------- démarrage ---------- */
   (async function () {
-    try { S.portail = (await (await fetch('/api/config')).json()).portail || ''; } catch { /* sans portail */ }
+    try { const cf = await (await fetch('/api/config')).json(); S.portail = cf.portail || ''; S.appId = cf.appId || 'agenda'; } catch { /* sans portail */ }
     try {
       const r = await fetch('/api/moi', { credentials: 'same-origin' });
       if (!r.ok) return afficherConnexion();
