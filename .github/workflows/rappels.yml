@@ -1,0 +1,21 @@
+# Rappel de la veille : chaque matin, l'appli envoie aux élus le rappel des rendez-vous du lendemain.
+# À régler une fois dans GitHub › Settings › Secrets and variables › Actions :
+#   APP_URL  = https://agenda-elus.onrender.com   (adresse de l'appli)
+#   CRON_KEY = la même valeur que la variable CRON_KEY de Render
+name: Rappels de la veille
+on:
+  schedule:
+    - cron: '30 6 * * *'   # 7 h 30 à Paris en hiver (6 h 30 UTC)
+    - cron: '30 5 * * *'   # 7 h 30 à Paris en été ; l'appli n'envoie jamais deux fois le même rappel
+  workflow_dispatch: {}
+jobs:
+  rappels:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Réveiller l'appli puis déclencher les rappels
+        env:
+          APP_URL: ${{ secrets.APP_URL }}
+          CRON_KEY: ${{ secrets.CRON_KEY }}
+        run: |
+          curl -fsS --retry 5 --retry-delay 20 --retry-all-errors --max-time 90 "$APP_URL/sante" > /dev/null
+          curl -fsS --retry 3 --retry-delay 10 --max-time 90 -X POST -H "x-cron-key: $CRON_KEY" "$APP_URL/cron/rappels"
