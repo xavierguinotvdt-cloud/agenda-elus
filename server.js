@@ -479,7 +479,7 @@ app.all('/cron/rappels', async (req, res) => {
 app.get('/sante', (req, res) => res.json({ ok: true }));
 
 /* ---------------- Pages ---------------- */
-app.get('/api/config', (req, res) => res.json({ portail: (process.env.PORTAIL_URL || '').replace(/\/$/, '') }));
+app.get('/api/config', (req, res) => res.json({ portail: (process.env.PORTAIL_URL || '').replace(/\/$/, ''), appId: process.env.PORTAIL_APP_ID || 'agenda' }));
 const fs = require('fs');
 const page = () => fs.readFileSync(path.join(__dirname, 'public', 'index.html'), 'utf8')
   .replace('<!--BARRE-->', process.env.PORTAIL_URL ? `<script src="${process.env.PORTAIL_URL.replace(/\/$/, '')}/barre.js" data-app="${process.env.PORTAIL_APP_ID || 'agenda'}" defer></script>` : '');
