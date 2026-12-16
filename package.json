@@ -1,0 +1,17 @@
+{
+  "name": "agenda-elus-tonnerre",
+  "version": "1.0.0",
+  "description": "Agenda des élus de Tonnerre : disponibilités des adjoints et délégués, rendez-vous calés par le cabinet, invitations d'agenda par courriel",
+  "main": "server.js",
+  "private": true,
+  "engines": { "node": ">=20" },
+  "scripts": {
+    "start": "node server.js",
+    "test": "node scripts/test.js"
+  },
+  "dependencies": {
+    "express": "^4.21.2",
+    "firebase-admin": "^12.7.0",
+    "nodemailer": "^6.10.1"
+  }
+}
