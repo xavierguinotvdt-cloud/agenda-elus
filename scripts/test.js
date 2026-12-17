@@ -54,10 +54,19 @@ const jeton = (claims) => {
   let xavier, sylvie, lenoir, orgel, rdvId, users;
 
   console.log('Connexion et droits');
-  await t('les 18 fiches de départ sont créées (16 élus + 2 cabinet)', async () => {
+  await t('fiches de départ : 16 élus Ville + 7 VP CCLTB de plus (Orgel et Lenoir ont les deux mandats) + 3 au cabinet', async () => {
     xavier = await connexion('dircab-tonnerre@mairie-tonnerre.fr');
     users = (await req('GET', '/api/users', { cookie: xavier })).data.users;
-    assert.strictEqual(users.filter((u) => u.role === 'elu').length, 16);
+    assert.strictEqual(users.filter((u) => u.role === 'elu').length, 23);
+    assert.strictEqual(users.filter((u) => u.role === 'elu' && u.mandats.ville).length, 16);
+    assert.strictEqual(users.filter((u) => u.role === 'elu' && u.mandats.ccltb).length, 9);
+    const lenoir = users.find((u) => u.nom === 'Lenoir');
+    assert.deepStrictEqual(Object.keys(lenoir.mandats).sort(), ['ccltb', 'ville']);
+    assert.match(lenoir.mandats.ccltb.fonction, /^9e vice-président – Fonctions supports/);
+    assert.deepStrictEqual(lenoir.alias, ['pascal.lenoir@ccltb.fr']);
+    assert.strictEqual(users.find((u) => u.nom === 'Giotopoulou-David').mandats.ccltb.fonction.slice(0, 19), '8e vice-présidente ');
+    assert.strictEqual(users.find((u) => u.email === 'contact@ccltb.fr').espace, 'ccltb');
+    assert.strictEqual(users.find((u) => u.email === 'secretariat@mairie-tonnerre.fr').espace, 'ville');
     assert.deepStrictEqual(users.filter((u) => u.role === 'admin').map((u) => u.nom), ['Guinot']);
     assert.strictEqual(users.find((u) => u.email === 'secretariat@mairie-tonnerre.fr').role, 'secretariat');
   });
@@ -203,7 +212,7 @@ const jeton = (claims) => {
 
   console.log('Administration');
   await t('créer un utilisateur, le passer administrateur, protéger le dernier admin', async () => {
-    const c = await req('POST', '/api/users', { cookie: xavier, body: { civilite: 'Madame', prenom: 'Test', nom: 'Nouvelle', email: 'test.nouvelle@exemple.fr', role: 'elu', envoyerLien: true } });
+    const c = await req('POST', '/api/users', { cookie: xavier, body: { civilite: 'Madame', prenom: 'Test', nom: 'Nouvelle', email: 'test.nouvelle@exemple.fr', role: 'elu', mandats: { ville: 'Conseillère déléguée – Test' }, envoyerLien: true } });
     assert.strictEqual(c.status, 200);
     assert.strictEqual((await req('POST', '/api/users', { cookie: xavier, body: { prenom: 'Bis', nom: 'X', email: 'test.nouvelle@exemple.fr', role: 'elu' } })).status, 409);
     const me = users.find((u) => u.nom === 'Guinot').id;
@@ -216,6 +225,8 @@ const jeton = (claims) => {
     assert.strictEqual((await req('PATCH', '/api/users/' + me, { cookie: xavier, body: { role: 'secretariat' } })).status, 200, 'il reste Sylvie');
     await req('PATCH', '/api/users/' + me, { cookie: sylvie, body: { role: 'admin' } });
     xavier = await connexion('dircab-tonnerre@mairie-tonnerre.fr');
+    await req('PATCH', '/api/users/' + sid, { cookie: xavier, body: { role: 'secretariat' } });
+    sylvie = await connexion('secretariat@mairie-tonnerre.fr');
   });
   await t('désactiver un compte coupe sa session', async () => {
     const oid = users.find((u) => u.nom === 'Orgel').id;
@@ -223,6 +234,83 @@ const jeton = (claims) => {
     await req('PATCH', '/api/users/' + oid, { cookie: xavier, body: { actif: false } });
     assert.strictEqual((await req('GET', '/api/moi', { cookie: orgel })).status, 401);
     await req('PATCH', '/api/users/' + oid, { cookie: xavier, body: { actif: true } });
+  });
+
+  console.log('Ville et CCLTB');
+  let cecile, rdvC;
+  await t('migration jouée une seule fois', async () => {
+    assert.strictEqual(await require('../lib/seed').migrer(), 0);
+  });
+  await t('Cécile voit les 9 VP dans l’ordre du bureau, Sylvie les 16 élus Ville', async () => {
+    cecile = await connexion('contact@ccltb.fr');
+    const pc = (await req('GET', '/api/planning', { cookie: cecile })).data;
+    assert.deepStrictEqual(pc.espaces, ['ccltb']);
+    assert.deepStrictEqual(pc.elus.map((e) => e.nom.split(' ').pop()), ['Durand', 'Mansanti', 'Lacroix', 'Varailles', 'Ferrari', 'Orgel', 'Delagneau', 'Giotopoulou-David', 'Lenoir']);
+    const ps = (await req('GET', '/api/planning?espace=ccltb', { cookie: sylvie })).data;
+    assert.deepStrictEqual(ps.espaces, ['ville'], 'Sylvie ne peut pas basculer sur la CCLTB');
+    assert.strictEqual(ps.elus.length, 17, '16 élus + la fiche créée au test précédent');
+    const px = (await req('GET', '/api/planning?espace=tous', { cookie: xavier })).data;
+    assert.strictEqual(px.elus.length, 24);
+  });
+  await t('le VP peut se connecter avec son adresse CCLTB', async () => {
+    const ck = await connexion('pascal.lenoir@ccltb.fr');
+    assert.strictEqual((await req('GET', '/api/moi', { cookie: ck })).data.user.nom, 'Lenoir');
+  });
+  await t('Cécile cale un rendez-vous CCLTB : expéditeur, signature, organisateur et lieu CCLTB', async () => {
+    const lid = users.find((u) => u.nom === 'Lenoir').id;
+    const n = outbox.length;
+    const r = await req('POST', '/api/rdvs', { cookie: cecile, body: { espace: 'ccltb', objet: 'Bureau des VP', eluIds: [lid], date: D.addDays(lundiProchain, 2), heure: '14:00', duree: 90, lieu: 'gamay' } });
+    assert.strictEqual(r.status, 200, JSON.stringify(r.data));
+    rdvC = r.data.rdv.id;
+    const m = outbox[n];
+    assert.strictEqual(m.from.email, 'contact@ccltb.fr');
+    assert.match(m.html, /Le Cabinet du Président<br>Le Tonnerrois en Bourgogne \(CCLTB\)/);
+    assert.match(m.html, /#1E61AF/);
+    assert.match(m.ics.content, /ORGANIZER;CN=Cabinet du Président – CCLTB:mailto:contact@ccltb.fr/);
+    assert.match(m.ics.content, /LOCATION:Salle Gamay – CCLTB/);
+  });
+  await t('Cécile : pas de rendez-vous Ville, pas d’élu sans mandat CCLTB, pas de salle de la Mairie', async () => {
+    const lid = users.find((u) => u.nom === 'Lenoir').id, iid = users.find((u) => u.nom === 'Ippolito').id;
+    const base = { objet: 'X', date: D.addDays(lundiProchain, 2), heure: '17:00', duree: 30 };
+    assert.strictEqual((await req('POST', '/api/rdvs', { cookie: cecile, body: { ...base, espace: 'ville', eluIds: [lid], lieu: 'reunion' } })).status, 403);
+    const r2 = await req('POST', '/api/rdvs', { cookie: cecile, body: { ...base, espace: 'ccltb', eluIds: [iid], lieu: 'gamay' } });
+    assert.strictEqual(r2.status, 400); assert.match(r2.data.error, /mandat CCLTB/);
+    assert.strictEqual((await req('POST', '/api/rdvs', { cookie: cecile, body: { ...base, espace: 'ccltb', eluIds: [lid], lieu: 'reunion' } })).status, 400);
+  });
+  await t('Sylvie voit « Occupé – CCLTB » sans le détail, et le conflit est signalé', async () => {
+    const lid = users.find((u) => u.nom === 'Lenoir').id;
+    const p = (await req('GET', `/api/planning?semaine=${lundiProchain}`, { cookie: sylvie })).data;
+    const chip = p.elus.find((e) => e.id === lid).jours[2].rdvs[0];
+    assert.deepStrictEqual(chip, { heure: '14:00', objet: 'Occupé – CCLTB', espace: 'ccltb', occupe: true });
+    const v = (await req('POST', '/api/verifier', { cookie: sylvie, body: { eluIds: [lid], date: D.addDays(lundiProchain, 2), heure: '15:00', duree: 60 } })).data;
+    assert.strictEqual(v.alertes[0].niveau, 'alerte'); assert.match(v.alertes[0].texte, /occupé – CCLTB/); assert.doesNotMatch(v.alertes[0].texte, /Bureau des VP/);
+    assert.strictEqual((await req('GET', '/api/rdvs/' + rdvC, { cookie: sylvie })).status, 404);
+    assert.strictEqual((await req('DELETE', '/api/rdvs/' + rdvC, { cookie: sylvie })).status, 404);
+    assert.ok(!(await req('GET', '/api/rdvs', { cookie: sylvie })).data.rdvs.some((r) => r.id === rdvC));
+    const cr = (await req('POST', '/api/creneaux', { cookie: sylvie, body: { eluIds: [lid], semaine: lundiProchain, duree: 60 } })).data.creneaux;
+    assert.ok(!cr.some((c) => c.date === D.addDays(lundiProchain, 2) && c.debut <= '14:00' && c.fin > '14:00'), 'le créneau occupé n’est pas proposé');
+  });
+  await t('vous voyez tout ; l’élu voit ses rendez-vous des deux collectivités', async () => {
+    const px = (await req('GET', `/api/planning?semaine=${lundiProchain}&espace=tous`, { cookie: xavier })).data;
+    assert.strictEqual(px.elus.find((e) => e.nom === 'Pascal Lenoir').jours[2].rdvs[0].objet, 'Bureau des VP');
+    assert.ok((await req('GET', '/api/rdvs?espace=ccltb', { cookie: xavier })).data.rdvs.every((r) => r.espace === 'ccltb'));
+    const mes = (await req('GET', '/api/moi/rdvs', { cookie: lenoir })).data.rdvs;
+    assert.ok(mes.some((r) => r.espace === 'ccltb' && r.objet === 'Bureau des VP'));
+  });
+  await t('fiches : mandat obligatoire pour un élu, mandats modifiables, secrétariat rattaché', async () => {
+    assert.strictEqual((await req('POST', '/api/users', { cookie: xavier, body: { prenom: 'A', nom: 'B', email: 'a.b@ccltb.fr', role: 'elu', mandats: { ville: '', ccltb: '' } } })).status, 400);
+    const c = await req('POST', '/api/users', { cookie: xavier, body: { prenom: 'Nouveau', nom: 'VP', email: 'nouveau.vp@ccltb.fr', role: 'elu', mandats: { ccltb: '10e vice-président – Test' } } });
+    assert.deepStrictEqual(Object.keys(c.data.user.mandats), ['ccltb']);
+    const s2 = await req('POST', '/api/users', { cookie: xavier, body: { prenom: 'Aide', nom: 'CCLTB', email: 'aide@ccltb.fr', role: 'secretariat', espace: 'ccltb' } });
+    assert.deepStrictEqual(s2.data.user.espaces, ['ccltb']);
+    const durand = users.find((u) => u.nom === 'Durand');
+    const p = await req('PATCH', '/api/users/' + durand.id, { cookie: xavier, body: { mandats: { ville: '', ccltb: '1er vice-président – Environnement (modifié)' } } });
+    assert.strictEqual(p.data.user.mandats.ccltb.ordre, 1, 'le rang est conservé');
+    assert.strictEqual((await req('PATCH', '/api/users/' + durand.id, { cookie: xavier, body: { alias: 'p.lenoir@mairie-tonnerre.fr' } })).status, 409);
+  });
+  await t('le portail retrouve un élu par son adresse CCLTB', async () => {
+    const l = (await req('GET', '/sso/api/lookup?email=emilie.orgel@ccltb.fr', { headers: { authorization: 'Bearer cle-connecteur' } })).data;
+    assert.strictEqual(l.found, true); assert.strictEqual(l.account.email, 'e.orgel@mairie-tonnerre.fr');
   });
 
   console.log('Portail Tonnerre');

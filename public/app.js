@@ -41,6 +41,18 @@
   const hm = (t) => t.replace(':', 'h').replace(/h00$/, 'h');
   const titre = (t, sous) => h('div', { class: 'titre' }, h('div', { class: 'trait' }), h('h1', {}, t), sous ? h('p', {}, sous) : null);
   const cabinet = () => S.user && ['secretariat', 'admin'].includes(S.user.role);
+  const mesEsp = () => (S.user && S.user.espaces && S.user.espaces.length ? S.user.espaces : ['ville']);
+  const plusieurs = () => mesEsp().length > 1;
+  const ESP = (k) => (S.espaces && S.espaces[k]) || { id: k, court: k === 'ccltb' ? 'CCLTB' : 'Ville', lieux: {} };
+  const pastille = (k) => h('span', { class: 'badge esp ' + k }, ESP(k).court);
+  S.filtre = 'tous';
+  /** Choix Ville / CCLTB / Tous, pour qui a la main sur les deux. */
+  function filtreEspaces(apres) {
+    if (!plusieurs()) return document.createTextNode('');
+    const opts = [...mesEsp().map((k) => [k, ESP(k).court]), ['tous', 'Tous']];
+    return h('div', { class: 'puces filtre', role: 'group', 'aria-label': 'Collectivité' }, opts.map(([k, t]) =>
+      h('button', { type: 'button', class: 'puce carre', 'aria-pressed': String(S.filtre === k), onclick: () => { S.filtre = k; apres(); } }, t)));
+  }
 
   /* ---------- navigation ---------- */
   function menu(actif) {
@@ -49,6 +61,12 @@
       : [['#/dispos', 'Mes disponibilités'], ['#/mes-rdv', 'Mes rendez-vous'], ['#/reglage', 'Mon réglage']];
     $('#nav').replaceChildren(...liens.map(([href, t]) => h('a', { href, 'aria-current': href === actif ? 'page' : null }, t)));
     $('#titre-app').textContent = cabinet() ? 'Agenda des élus' : 'Mon agenda d’élu';
+    const seulCcltb = mesEsp().length === 1 && mesEsp()[0] === 'ccltb';
+    const logo = $('.marque img');
+    logo.src = seulCcltb ? '/logo-ccltb.png' : '/logo.png';
+    logo.alt = seulCcltb ? 'Le Tonnerrois en Bourgogne' : 'Ville de Tonnerre';
+    logo.classList.toggle('large', seulCcltb);
+    document.body.classList.toggle('theme-ccltb', seulCcltb);
     $('#qui').textContent = `${S.user.prenom} ${S.user.nom}`;
     $('#entete').hidden = false;
   }
@@ -179,9 +197,10 @@
   function carteRdv(r, actions, sousTitre) {
     const d = r.debut.slice(0, 10);
     const badge = r.statut === 'annule' ? h('span', { class: 'badge rouge' }, 'Annulé') : r.modifie ? h('span', { class: 'badge gris' }, 'Modifié') : null;
+    const esp = r.espace && plusieurs() ? pastille(r.espace) : null;
     return h('article', { class: 'rdv' },
       h('div', { class: 'date' }, h('span', {}, S.jours[dow(d)]), h('b', {}, Number(d.slice(8))), h('span', {}, MOIS[Number(d.slice(5, 7)) - 1])),
-      h('div', { class: 'corps' }, h('div', { style: 'display:flex;flex-wrap:wrap;gap:8px;align-items:center' }, h('b', {}, r.objet), badge),
+      h('div', { class: 'corps' }, h('div', { style: 'display:flex;flex-wrap:wrap;gap:8px;align-items:center' }, esp, h('b', {}, r.objet), badge),
         h('span', {}, `${r.quand} · ${r.lieuTexte}`),
         r.ancien ? h('span', { class: 'muted small' }, `Ancien horaire : ${r.ancien}`) : null,
         sousTitre || (r.interlocuteurs ? h('span', { class: 'muted small' }, `Avec ${r.interlocuteurs}`) : null),
@@ -192,19 +211,28 @@
   /* ---------- CABINET : planning ---------- */
   async function vuePlanning(semaine) {
     menu('#/planning');
-    const p = await api('GET', '/api/planning' + (semaine ? '?semaine=' + semaine : ''));
+    const p = await api('GET', `/api/planning?espace=${S.filtre}` + (semaine ? '&semaine=' + semaine : ''));
     const fin = p.jours[6];
+    const espCaler = (e) => (p.espaces.length === 1 ? p.espaces[0] : p.espaces.find((k) => e.espaces.includes(k)));
+    const voitOccupe = p.elus.some((e) => e.jours.some((j) => j.rdvs.some((r) => r.occupe)));
+    const deuxCouleurs = p.espaces.length > 1;
     const lien = (d, txt, lab) => h('a', { class: 'btn sec', href: `#/planning/${d}`, 'aria-label': lab }, txt);
     const corps = p.elus.map((e) => h('tr', {}, h('td', { class: 'nom' }, h('b', {}, e.nom), h('span', {}, e.fonction || '')),
       e.jours.map((j) => h('td', {},
         j.absent ? h('span', { class: 'chip a' }, 'Absent(e)') : null,
-        j.rdvs.map((r) => h('a', { class: 'chip r', href: `#/caler/id=${r.id}` }, `${hm(r.heure)} ${r.objet}`)),
-        j.absent || j.date < p.aujourdhui ? null : j.dispos.map((d) => h('a', { class: 'chip d', href: `#/caler/${e.id}|${j.date}|${d.debut}`, title: 'Caler un rendez-vous sur ce créneau' }, `${hm(d.debut)} – ${hm(d.fin)}`))))));
+        j.rdvs.map((r) => (r.occupe
+          ? h('span', { class: 'chip o', title: 'Rendez-vous calé par l’autre cabinet' }, `${hm(r.heure)} ${r.objet}`)
+          : h('a', { class: 'chip r' + (r.espace === 'ccltb' ? ' c' : ''), href: `#/caler/id=${r.id}` }, `${hm(r.heure)} ${r.objet}`))),
+        j.absent || j.date < p.aujourdhui ? null : j.dispos.map((d) => h('a', { class: 'chip d', href: `#/caler/${e.id}|${j.date}|${d.debut}|${espCaler(e)}`, title: 'Caler un rendez-vous sur ce créneau' }, `${hm(d.debut)} – ${hm(d.fin)}`))))));
     vue.replaceChildren(
       h('div', { class: 'ligne-titre' }, titre(`Semaine du ${jourMoyen(p.lundi)} au ${jourMoyen(fin)}`, 'Disponibilités déclarées par les élus et rendez-vous calés par le cabinet.'),
         h('div', { style: 'display:flex;gap:8px;flex-wrap:wrap' }, lien(addDays(p.lundi, -7), '‹', 'Semaine précédente'), lien(mondayOf(p.aujourdhui), 'Cette semaine'), lien(addDays(p.lundi, 7), '›', 'Semaine suivante'),
           h('a', { class: 'btn', href: '#/caler' }, '+ Caler un rendez-vous'))),
-      h('div', { class: 'legende' }, h('span', {}, h('i', { style: 'background:#DDEFE3;border:1px solid #9CCBAE' }), 'Disponible (cliquer pour caler)'), h('span', {}, h('i', { style: 'background:#94243A' }), 'Rendez-vous calé'),
+      filtreEspaces(() => vuePlanning(semaine)),
+      h('div', { class: 'legende' }, h('span', {}, h('i', { style: 'background:#DDEFE3;border:1px solid #9CCBAE' }), 'Disponible (cliquer pour caler)'),
+        deuxCouleurs ? [h('span', {}, h('i', { style: 'background:#94243A' }), 'Rendez-vous Ville'), h('span', {}, h('i', { style: 'background:#1E61AF' }), 'Rendez-vous CCLTB')]
+          : h('span', {}, h('i', { style: `background:${p.espaces[0] === 'ccltb' ? '#1E61AF' : '#94243A'}` }), 'Rendez-vous calé'),
+        voitOccupe ? h('span', {}, h('i', { style: 'background:#ECE8E5;border:1px solid #D8D1CC' }), 'Occupé (rendez-vous de l’autre collectivité)') : null,
         h('span', {}, h('i', { style: 'background:repeating-linear-gradient(45deg,#E4E0DD 0 4px,#F4F1EF 4px 8px);border:1px solid #CFC8C3' }), 'Absent(e)')),
       h('div', { class: 'planning' }, h('table', {}, h('thead', {}, h('tr', {}, h('th', {}, 'Élu'), p.jours.map((d) => h('th', { class: d === p.aujourdhui ? 'auj' : null }, jourCourt(d))))), h('tbody', {}, corps)))
     );
@@ -213,9 +241,10 @@
   /* ---------- CABINET : liste des rendez-vous ---------- */
   async function vueRdvs() {
     menu('#/rdvs');
-    const { rdvs } = await api('GET', '/api/rdvs');
+    const { rdvs } = await api('GET', '/api/rdvs?espace=' + S.filtre);
     const actifs = rdvs.filter((r) => r.statut !== 'annule');
     vue.replaceChildren(h('div', { class: 'ligne-titre' }, titre('Rendez-vous à venir', `${actifs.length} rendez-vous calé${actifs.length > 1 ? 's' : ''}.`), h('a', { class: 'btn', href: '#/caler' }, '+ Caler un rendez-vous')),
+      filtreEspaces(vueRdvs),
       ...(rdvs.length ? rdvs.map((r) => carteRdv({ ...r, modifie: !!r.ancienDebut && r.ancienDebut !== r.debut },
         r.statut === 'annule' ? [] : [h('a', { class: 'btn sec', href: `#/caler/id=${r.id}` }, 'Modifier'),
           h('button', { class: 'btn danger', type: 'button', onclick: async () => {
@@ -231,9 +260,10 @@
     menu(id ? '#/rdvs' : '#/caler');
     const [{ elus }, existant] = await Promise.all([api('GET', '/api/planning'), id ? api('GET', '/api/rdvs/' + id) : Promise.resolve(null)]);
     const r = existant ? existant.rdv : null;
-    const [preElu, preDate, preHeure] = prerempli ? decodeURIComponent(prerempli).split('|') : [];
+    const [preElu, preDate, preHeure, preEsp] = prerempli ? decodeURIComponent(prerempli).split('|') : [];
+    let espace = r ? r.espace : mesEsp().includes(preEsp) ? preEsp : mesEsp().includes(S.filtre) ? S.filtre : mesEsp()[0];
     const sel = new Set(r ? r.eluIds : preElu ? [preElu] : []);
-    let lieu = r ? r.lieu : 'reunion';
+    let lieu = r ? r.lieu : Object.keys(ESP(espace).lieux)[0];
     let piece = null;
     const objet = h('input', { type: 'text', id: 'objet', value: r ? r.objet : '', required: true });
     const date = h('input', { type: 'date', id: 'date', value: r ? r.debut.slice(0, 10) : preDate || '' , min: S.aujourdhui });
@@ -249,17 +279,36 @@
     const titreCreneaux = h('h2', { style: 'font-size:17px' }, 'Créneaux libres');
     let semaine = mondayOf(date.value || S.aujourdhui);
 
-    const puces = elus.map((e) => {
-      const b = h('button', { type: 'button', class: 'puce', 'aria-pressed': String(sel.has(e.id)), onclick: () => {
-        sel.has(e.id) ? sel.delete(e.id) : sel.add(e.id); b.setAttribute('aria-pressed', String(sel.has(e.id))); maj();
-      } }, e.nom);
-      return b;
-    });
-    const lieux = [['reunion', 'Salle de réunion'], ['cm', 'Salle du conseil municipal'], ['autre', 'Autre']].map(([v, t]) => {
-      const b = h('button', { type: 'button', class: 'puce carre', 'aria-pressed': String(lieu === v), onclick: () => { lieu = v; lieux.forEach((x) => x.setAttribute('aria-pressed', String(x.dataset.v === v))); lieuAutre.hidden = v !== 'autre'; } }, t);
-      b.dataset.v = v; return b;
-    });
-    lieuAutre.hidden = lieu !== 'autre';
+    const zonePuces = h('div', { class: 'puces' });
+    const zoneLieux = h('div', { class: 'puces' });
+    function dessinerElus() {
+      const eligibles = elus.filter((e) => e.espaces.includes(espace));
+      for (const id of [...sel]) if (!eligibles.some((e) => e.id === id)) sel.delete(id);
+      zonePuces.replaceChildren(...eligibles.map((e) => {
+        const b = h('button', { type: 'button', class: 'puce', 'aria-pressed': String(sel.has(e.id)), onclick: () => {
+          sel.has(e.id) ? sel.delete(e.id) : sel.add(e.id); b.setAttribute('aria-pressed', String(sel.has(e.id))); maj();
+        } }, e.nom);
+        return b;
+      }));
+    }
+    function dessinerLieux() {
+      const opts = [...Object.entries(ESP(espace).lieux), ['autre', 'Autre']];
+      if (!opts.some(([v]) => v === lieu)) lieu = opts[0][0];
+      const btns = opts.map(([v, t]) => {
+        const b = h('button', { type: 'button', class: 'puce carre', 'aria-pressed': String(lieu === v), onclick: () => { lieu = v; btns.forEach((x) => x.setAttribute('aria-pressed', String(x.dataset.v === v))); lieuAutre.hidden = v !== 'autre'; } }, t);
+        b.dataset.v = v; return b;
+      });
+      zoneLieux.replaceChildren(...btns);
+      lieuAutre.hidden = lieu !== 'autre';
+    }
+    const choixEsp = plusieurs() ? mesEsp().map((k) => {
+      const b = h('button', { type: 'button', class: 'puce carre esp-' + k, 'aria-pressed': String(espace === k), onclick: () => {
+        espace = k; choixEsp.forEach((x) => x.setAttribute('aria-pressed', String(x.dataset.k === k))); dessinerElus(); dessinerLieux(); maj();
+      } }, ESP(k).nom || ESP(k).court);
+      b.dataset.k = k; return b;
+    }) : null;
+    dessinerElus();
+    dessinerLieux();
 
     async function maj() {
       const ids = [...sel];
@@ -294,7 +343,7 @@
       e.preventDefault();
       envoyerBtn.disabled = true;
       try {
-        const body = { objet: objet.value, eluIds: [...sel], date: date.value, heure: heure.value, duree: Number(duree.value), lieu, lieuAutre: lieuAutre.value,
+        const body = { espace, objet: objet.value, eluIds: [...sel], date: date.value, heure: heure.value, duree: Number(duree.value), lieu, lieuAutre: lieuAutre.value,
           interlocuteurs: inter.value, note: note.value, piece, retirerPiece: retirer.checked };
         const out = r ? await api('PUT', '/api/rdvs/' + r.id, body) : await api('POST', '/api/rdvs', body);
         const ko = out.envois.filter((x) => !x.ok);
@@ -302,10 +351,11 @@
         location.hash = '#/rdvs';
       } catch (err) { toast(err.message); envoyerBtn.disabled = false; }
     } },
+      choixEsp ? h('fieldset', { style: 'border:0;margin:0;padding:0;display:flex;flex-direction:column;gap:8px' }, h('legend', { style: 'font-weight:600;font-size:14px;margin-bottom:8px' }, 'Collectivité'), h('div', { class: 'puces' }, choixEsp)) : null,
       h('label', { class: 'champ', for: 'objet' }, 'Objet', objet),
-      h('fieldset', { style: 'border:0;margin:0;padding:0;display:flex;flex-direction:column;gap:8px' }, h('legend', { style: 'font-weight:600;font-size:14px;margin-bottom:8px' }, 'Élu(s) concerné(s)'), h('div', { class: 'puces' }, puces)),
+      h('fieldset', { style: 'border:0;margin:0;padding:0;display:flex;flex-direction:column;gap:8px' }, h('legend', { style: 'font-weight:600;font-size:14px;margin-bottom:8px' }, 'Élu(s) concerné(s)'), zonePuces),
       h('div', { class: 'rangee' }, h('label', { class: 'champ', for: 'date' }, 'Date', date), h('label', { class: 'champ', for: 'heure' }, 'Heure', heure), h('label', { class: 'champ', for: 'duree' }, 'Durée', duree)),
-      h('fieldset', { style: 'border:0;margin:0;padding:0;display:flex;flex-direction:column;gap:8px' }, h('legend', { style: 'font-weight:600;font-size:14px;margin-bottom:8px' }, 'Lieu'), h('div', { class: 'puces' }, lieux), lieuAutre),
+      h('fieldset', { style: 'border:0;margin:0;padding:0;display:flex;flex-direction:column;gap:8px' }, h('legend', { style: 'font-weight:600;font-size:14px;margin-bottom:8px' }, 'Lieu'), zoneLieux, lieuAutre),
       h('label', { class: 'champ', for: 'inter' }, 'Interlocuteur(s)', inter),
       h('label', { class: 'champ', for: 'note' }, 'Note pour l’élu (figure dans le courriel)', note),
       h('label', { class: 'champ', for: 'pj' }, 'Pièce jointe (facultatif, 700 Ko au maximum)', fichier),
@@ -320,7 +370,7 @@
         h('aside', { class: 'cote' },
           h('section', { class: 'carte' }, titreCreneaux, h('div', { style: 'display:flex;gap:8px;flex-wrap:wrap' }, nav(-1), nav(1)), creneaux),
           h('section', { class: 'carte' }, h('h2', { style: 'font-size:17px' }, 'Vérification du créneau choisi'), alertes),
-          h('p', { class: 'muted small', style: 'margin:0' }, 'L’invitation part par courriel à chaque élu, au format de l’agenda qu’il a déclaré. Une modification ou une annulation met à jour son agenda.'))));
+          h('p', { class: 'muted small', style: 'margin:0' }, 'L’invitation part par courriel à chaque élu, au format de l’agenda qu’il a déclaré, au nom du cabinet de la collectivité choisie. Une modification ou une annulation met à jour son agenda.'))));
     maj();
   }
 
@@ -330,15 +380,24 @@
     const { users, roles, me } = await api('GET', '/api/users');
     const AG = { outlook: 'Outlook', google: 'Google Agenda', apple: 'Apple Calendrier', autre: 'Autre' };
     const nbAdmins = users.filter((u) => u.role === 'admin' && u.actif).length;
+    const nomsEsp = { ville: 'Ville', ccltb: 'CCLTB' };
     const f = { civ: h('select', { id: 'nciv' }, ['', 'Madame', 'Monsieur'].map((c) => h('option', { value: c }, c || '—'))), prenom: h('input', { type: 'text', id: 'np' }), nom: h('input', { type: 'text', id: 'nn' }),
-      email: h('input', { type: 'email', id: 'ne', placeholder: 'initiale.nom@mairie-tonnerre.fr' }), fonction: h('input', { type: 'text', id: 'nf' }),
+      email: h('input', { type: 'email', id: 'ne', placeholder: 'initiale.nom@mairie-tonnerre.fr ou prénom.nom@ccltb.fr' }),
+      mv: h('input', { type: 'text', id: 'nmv', placeholder: 'ex. 3e adjoint – Culture' }), mc: h('input', { type: 'text', id: 'nmc', placeholder: 'ex. 7e vice-président – Culture' }),
+      fonction: h('input', { type: 'text', id: 'nf' }), espace: h('select', { id: 'nes' }, Object.entries(nomsEsp).map(([k, v]) => h('option', { value: k }, v))),
       role: h('select', { id: 'nr' }, Object.entries(roles).map(([k, v]) => h('option', { value: k }, v))), lien: h('input', { type: 'checkbox', checked: true }) };
+    const blocElu = h('div', { class: 'rangee' }, h('label', { class: 'champ', for: 'nmv', style: 'flex:1 1 300px' }, 'Mandat Ville (vide si aucun)', f.mv), h('label', { class: 'champ', for: 'nmc', style: 'flex:1 1 300px' }, 'Mandat CCLTB (vide si aucun)', f.mc));
+    const blocAutre = h('div', { class: 'rangee' }, h('label', { class: 'champ', for: 'nf', style: 'flex:2 1 300px' }, 'Fonction', f.fonction), h('label', { class: 'champ', for: 'nes' }, 'Secrétariat de', f.espace));
+    const majForm = () => { blocElu.hidden = f.role.value !== 'elu'; blocAutre.hidden = f.role.value === 'elu'; f.espace.parentNode.hidden = f.role.value !== 'secretariat'; };
+    f.role.addEventListener('change', majForm);
     const patch = async (u, body, msg) => { try { await api('PATCH', '/api/users/' + u.id, body); toast(msg); vueUtilisateurs(); } catch (e) { toast(e.message); } };
     const lignes = users.map((u) => h('tr', { style: u.actif ? null : 'opacity:.6' },
-      h('td', {}, h('b', {}, `${u.prenom} ${u.nom}`), ' ', u.role === 'admin' ? h('span', { class: 'badge admin' }, 'Administrateur') : null, !u.actif ? h('span', { class: 'badge rouge' }, 'Désactivé') : null,
+      h('td', {}, h('b', {}, `${u.prenom} ${u.nom}`), ' ', ...u.espaces.filter(() => u.role === 'elu').map(pastille), u.role === 'admin' ? h('span', { class: 'badge admin' }, 'Administrateur') : null, !u.actif ? h('span', { class: 'badge rouge' }, 'Désactivé') : null,
         h('br'), h('span', { class: 'muted small' }, `${u.fonction || ''}${u.fonction ? ' · ' : ''}${u.email}`)),
       h('td', {}, h('select', { 'aria-label': `Rôle de ${u.prenom} ${u.nom}`, disabled: u.id === me && nbAdmins <= 1 ? true : null, onchange: (e) => patch(u, { role: e.target.value }, 'Rôle modifié') },
-        Object.entries(roles).map(([k, v]) => h('option', { value: k, selected: u.role === k }, v)))),
+        Object.entries(roles).map(([k, v]) => h('option', { value: k, selected: u.role === k }, v))),
+        u.role === 'secretariat' ? h('select', { 'aria-label': `Secrétariat de ${u.prenom} ${u.nom}`, style: 'margin-top:6px', onchange: (e) => patch(u, { espace: e.target.value }, 'Collectivité modifiée') },
+          Object.entries(nomsEsp).map(([k, v]) => h('option', { value: k, selected: u.espace === k }, v))) : null),
       h('td', {}, u.role === 'elu' ? (AG[u.agenda] || h('span', { class: 'badge jaune' }, 'Pas encore réglé')) : '—'),
       h('td', {}, u.role === 'elu' ? (u.majDispos ? new Date(u.majDispos).toLocaleDateString('fr-FR') : 'jamais') : '—'),
       h('td', { class: 'act' },
@@ -346,16 +405,22 @@
         h('button', { class: 'btn sec petit', type: 'button', onclick: async () => { try { const r = await api('POST', `/api/users/${u.id}/lien`); toast(r.envoye ? `Lien de connexion envoyé à ${u.email}` : 'Courriel non configuré : lien non envoyé'); } catch (e) { toast(e.message); } } }, 'Envoyer un lien'), ' ',
         h('button', { class: 'btn sec petit', type: 'button', onclick: () => patch(u, { actif: !u.actif }, u.actif ? 'Compte désactivé' : 'Compte réactivé') }, u.actif ? 'Désactiver' : 'Réactiver'))));
     vue.replaceChildren(
-      titre('Utilisateurs', 'Élu : ses disponibilités et ses rendez-vous. Secrétariat : planning de tous les élus et calage des rendez-vous. Administrateur : idem, plus cette page. Il reste toujours au moins un administrateur.'),
+      titre('Utilisateurs', 'Élu : ses disponibilités et ses rendez-vous, pour ses mandats Ville et CCLTB. Secrétariat : planning et calage des rendez-vous de sa collectivité (les rendez-vous de l’autre apparaissent « Occupé »). Administrateur : les deux collectivités, plus cette page. Il reste toujours au moins un administrateur.'),
       h('section', { class: 'carte', style: 'border:2px solid var(--b)' }, h('h2', {}, 'Ajouter un utilisateur'),
         h('div', { class: 'rangee' }, h('label', { class: 'champ', for: 'nciv', style: 'flex:0 1 130px' }, 'Civilité', f.civ), h('label', { class: 'champ', for: 'np' }, 'Prénom', f.prenom), h('label', { class: 'champ', for: 'nn' }, 'Nom', f.nom),
-          h('label', { class: 'champ', for: 'ne', style: 'flex:1 1 260px' }, 'Adresse e-mail', f.email)),
-        h('div', { class: 'rangee' }, h('label', { class: 'champ', for: 'nf', style: 'flex:2 1 300px' }, 'Fonction', f.fonction), h('label', { class: 'champ', for: 'nr' }, 'Rôle', f.role),
+          h('label', { class: 'champ', for: 'ne', style: 'flex:1 1 260px' }, 'Adresse e-mail', f.email), h('label', { class: 'champ', for: 'nr', style: 'flex:0 1 180px' }, 'Rôle', f.role)),
+        blocElu, blocAutre,
+        h('div', { class: 'rangee', style: 'justify-content:flex-end' },
           h('label', { class: 'case', style: 'min-height:46px' }, f.lien, 'Envoyer un lien de connexion'),
           h('button', { class: 'btn', type: 'button', onclick: async () => {
-            try { await api('POST', '/api/users', { civilite: f.civ.value, prenom: f.prenom.value, nom: f.nom.value, email: f.email.value, fonction: f.fonction.value, role: f.role.value, envoyerLien: f.lien.checked }); toast('Utilisateur créé'); vueUtilisateurs(); } catch (e) { toast(e.message); }
+            const role = f.role.value;
+            const body = { civilite: f.civ.value, prenom: f.prenom.value, nom: f.nom.value, email: f.email.value, role, envoyerLien: f.lien.checked };
+            if (role === 'elu') body.mandats = { ville: f.mv.value, ccltb: f.mc.value }; else body.fonction = f.fonction.value;
+            if (role === 'secretariat') body.espace = f.espace.value;
+            try { await api('POST', '/api/users', body); toast('Utilisateur créé'); vueUtilisateurs(); } catch (e) { toast(e.message); }
           } }, 'Créer'))),
       h('div', { class: 'tableau' }, h('table', {}, h('thead', {}, h('tr', {}, ['Personne', 'Rôle', 'Agenda déclaré', 'Dispos mises à jour', ''].map((t) => h('th', {}, t)))), h('tbody', {}, lignes))));
+    majForm();
   }
 
   function modifier(u) {
@@ -363,12 +428,20 @@
     const civ = h('select', { id: 'mciv' }, ['', 'Madame', 'Monsieur'].map((c) => h('option', { value: c, selected: u.civilite === c }, c || '—')));
     const prenom = h('input', { type: 'text', id: 'mp', value: u.prenom }), nom = h('input', { type: 'text', id: 'mn', value: u.nom });
     const email = h('input', { type: 'email', id: 'me', value: u.email }), fonction = h('input', { type: 'text', id: 'mf', value: u.fonction || '' });
+    const elu = u.role === 'elu';
+    const mv = h('input', { type: 'text', id: 'mmv', value: (u.mandats.ville || {}).fonction || '' }), mc = h('input', { type: 'text', id: 'mmc', value: (u.mandats.ccltb || {}).fonction || '' });
+    const alias = h('input', { type: 'text', id: 'mal', value: (u.alias || []).join(', '), placeholder: 'ex. emilie.orgel@ccltb.fr' });
     d.append(h('form', { onsubmit: async (e) => {
       e.preventDefault();
-      try { await api('PATCH', '/api/users/' + u.id, { civilite: civ.value, prenom: prenom.value, nom: nom.value, email: email.value, fonction: fonction.value }); d.close(); d.remove(); toast('Fiche enregistrée'); vueUtilisateurs(); } catch (err) { toast(err.message); }
+      const body = { civilite: civ.value, prenom: prenom.value, nom: nom.value, email: email.value, alias: alias.value };
+      if (elu) body.mandats = { ville: mv.value, ccltb: mc.value }; else body.fonction = fonction.value;
+      try { await api('PATCH', '/api/users/' + u.id, body); d.close(); d.remove(); toast('Fiche enregistrée'); vueUtilisateurs(); } catch (err) { toast(err.message); }
     } }, h('h2', { style: 'font-size:20px' }, 'Modifier la fiche'),
       h('div', { class: 'rangee' }, h('label', { class: 'champ', for: 'mciv', style: 'flex:0 1 130px' }, 'Civilité', civ), h('label', { class: 'champ', for: 'mp' }, 'Prénom', prenom), h('label', { class: 'champ', for: 'mn' }, 'Nom', nom)),
-      h('label', { class: 'champ', for: 'me' }, 'Adresse e-mail (identifiant)', email), h('label', { class: 'champ', for: 'mf' }, 'Fonction', fonction),
+      h('label', { class: 'champ', for: 'me' }, 'Adresse e-mail (identifiant)', email),
+      h('label', { class: 'champ', for: 'mal' }, 'Autres adresses reconnues à la connexion (séparées par une virgule)', alias),
+      elu ? [h('label', { class: 'champ', for: 'mmv' }, 'Mandat Ville (vide si aucun)', mv), h('label', { class: 'champ', for: 'mmc' }, 'Mandat CCLTB (vide si aucun)', mc)]
+        : h('label', { class: 'champ', for: 'mf' }, 'Fonction', fonction),
       h('div', { style: 'display:flex;justify-content:flex-end;gap:10px' }, h('button', { type: 'button', class: 'btn sec', onclick: () => { d.close(); d.remove(); } }, 'Annuler'), h('button', { type: 'submit', class: 'btn' }, 'Enregistrer'))));
     document.body.append(d);
     d.showModal();

@@ -1,6 +1,6 @@
 'use strict';
 /**
- * Agenda des élus – Ville de Tonnerre
+ * Agenda des élus – Ville de Tonnerre et CCLTB (Le Tonnerrois en Bourgogne)
  * Les élus (adjoints, délégués) déclarent leurs disponibilités ; le cabinet cale les rendez-vous ;
  * chaque rendez-vous part par courriel sous forme d'invitation d'agenda (Outlook, Google, Apple).
  */
@@ -13,11 +13,16 @@ const A = require('./lib/agenda');
 const ICS = require('./lib/ics');
 const C = require('./lib/courriels');
 const mail = require('./lib/mail');
-const { seed } = require('./lib/seed');
+const { seed, migrer } = require('./lib/seed');
+const E = require('./lib/espaces');
 
 const PROD = process.env.NODE_ENV === 'production';
 const APP_URL = () => (process.env.APP_URL || `http://localhost:${process.env.PORT || 3000}`).replace(/\/$/, '');
-const ORGANISATEUR = () => ({ nom: 'Cabinet du Maire – Ville de Tonnerre', email: process.env.MAIL_ORGANISATEUR || mail.FROM().email });
+const ORGANISATEUR = (espace) => {
+  const f = E.de(espace).from();
+  const email = espace === 'ccltb' ? (process.env.MAIL_ORGANISATEUR_CCLTB || f.email) : (process.env.MAIL_ORGANISATEUR || f.email);
+  return { nom: f.name, email };
+};
 const ROLES = { elu: 'Élu', secretariat: 'Secrétariat', admin: 'Administrateur' };
 const CABINET = ['secretariat', 'admin'];
 const AGENDAS = ['outlook', 'google', 'apple', 'autre'];
@@ -44,8 +49,15 @@ const nomComplet = (u) => `${u.prenom || ''} ${u.nom || ''}`.trim();
 const sign = (s) => crypto.createHmac('sha256', SECRET).update(s).digest('base64url');
 const safeEq = (a, b) => { const x = Buffer.from(String(a)), y = Buffer.from(String(b)); return x.length === y.length && crypto.timingSafeEqual(x, y); };
 
+const fonctionsDe = (u, espaces) => {
+  const m = E.mandats(u);
+  const ids = (espaces || E.IDS).filter((k) => m[k]);
+  if (u.role !== 'elu') return u.fonction || '';
+  return ids.map((k) => (ids.length > 1 ? `${E.de(k).court} : ` : '') + (m[k].fonction || '')).join(' · ');
+};
 function publicUser(u) {
-  return { id: u.id, civilite: u.civilite, prenom: u.prenom, nom: u.nom, email: u.email, fonction: u.fonction, rattachement: u.rattachement || '',
+  return { id: u.id, civilite: u.civilite, prenom: u.prenom, nom: u.nom, email: u.email, fonction: fonctionsDe(u), rattachement: u.rattachement || '',
+    mandats: E.mandats(u), espace: u.role === 'secretariat' ? (u.espace || 'ville') : null, espaces: E.espacesDe(u), alias: u.alias || [],
     role: u.role, roleLabel: ROLES[u.role], actif: u.actif !== false, agenda: u.agenda, emailInvit: u.emailInvit || u.email,
     rappelVeille: u.rappelVeille !== false, creneaux: u.creneaux || {}, majDispos: u.majDispos || null, ordre: u.ordre ?? 999 };
 }
@@ -81,7 +93,7 @@ const auth = (roles) => async (req, res, next) => {
 const DEPUIS_PORTAIL = { 'Élu': 'elu', 'Secrétariat': 'secretariat', 'Administrateur': 'admin' };
 async function parEmails(emails) {
   const users = await db.all('users');
-  return users.find((u) => emails.includes(String(u.email).toLowerCase()) || emails.includes(String(u.emailInvit || '').toLowerCase())) || null;
+  return users.find((u) => [u.email, u.emailInvit, ...(u.alias || [])].some((a) => a && emails.includes(String(a).toLowerCase()))) || null;
 }
 const portail = require('./lib/portail-connecteur')({
   findUser: async (emails) => { const u = await parEmails(emails); return u && u.actif !== false ? u : null; },
@@ -100,7 +112,7 @@ const portail = require('./lib/portail-connecteur')({
   logout: async (req, res) => { fermerSession(res); },
   listUsers: async () => (await db.all('users')).filter((u) => u.actif !== false),
   toAccount: (u) => ({ email: u.email, name: nomComplet(u), role: ROLES[u.role], active: u.actif !== false, fonction: u.fonction || '',
-    category: u.role === 'elu' ? 'Élus' : 'Cabinet' }),
+    category: u.role === 'elu' ? 'Élus' : 'Cabinet', espaces: E.espacesDe(u) }),
   setRole: async ({ email, emails, name, role }) => {
     const u = await parEmails([email, ...emails]);
     if (!u) {
@@ -121,12 +133,12 @@ app.use(express.json({ limit: '2mb' }));
 /* ---------------- Connexion par lien envoyé par courriel ---------------- */
 app.post('/api/lien', async (req, res) => {
   const email = clean(req.body.email, 160).toLowerCase();
-  const u = (await db.all('users')).find((x) => x.email === email && x.actif !== false);
+  const u = (await db.all('users')).find((x) => (x.email === email || (x.alias || []).includes(email)) && x.actif !== false);
   if (u) {
     const raw = crypto.randomBytes(32).toString('base64url');
     await db.set('tokens', crypto.createHash('sha256').update(raw).digest('hex'), { userId: u.id, exp: Date.now() + 30 * 60000 });
-    const m = C.lienConnexion(u, `${APP_URL()}/auth?t=${raw}`);
-    try { await mail.send({ to: u.email, ...m }); } catch (e) { console.error(e.message); }
+    const m = C.lienConnexion(u, `${APP_URL()}/auth?t=${raw}`, E.espacesDe(u)[0]);
+    try { await mail.send({ to: email, from: E.de(E.espacesDe(u)[0]).from(), ...m }); } catch (e) { console.error(e.message); }
   }
   res.json({ ok: true, message: 'Si cette adresse est connue, un lien de connexion vient d’être envoyé.' });
 });
@@ -145,7 +157,7 @@ app.post('/api/deconnexion', (req, res) => { fermerSession(res); res.json({ ok: 
 
 /* ---------------- L'élu : profil, réglage, disponibilités ---------------- */
 app.get('/api/moi', auth(), async (req, res) => {
-  res.json({ user: publicUser(req.user), plages: D.PLAGES, jours: D.JOURS_COURTS, aujourdhui: D.todayParis(), portail: process.env.PORTAIL_URL || '' });
+  res.json({ user: publicUser(req.user), plages: D.PLAGES, jours: D.JOURS_COURTS, aujourdhui: D.todayParis(), portail: process.env.PORTAIL_URL || '', espaces: E.publics() });
 });
 
 app.put('/api/moi/reglage', auth(), async (req, res) => {
@@ -203,12 +215,25 @@ async function contexte() {
   const [users, ponctuelles, absences, rdvs] = await Promise.all([db.all('users'), db.all('ponctuelles'), db.all('absences'), db.all('rdvs')]);
   return { users, ponctuelles, absences, rdvs };
 }
-const elusActifs = (users) => users.filter((u) => u.role === 'elu' && u.actif !== false).sort((a, b) => (a.ordre ?? 999) - (b.ordre ?? 999) || a.nom.localeCompare(b.nom, 'fr'));
+/** Élus actifs ayant un mandat dans l'une des collectivités, dans l'ordre (Ville puis CCLTB, chacune selon son rang). */
+function elusActifs(users, espaces = E.IDS) {
+  const rang = (u) => { for (const [i, k] of espaces.entries()) { const m = E.mandats(u)[k]; if (m) return i * 1000 + (m.ordre ?? 999); } return 99999; };
+  return users.filter((u) => u.role === 'elu' && u.actif !== false && espaces.some((k) => E.mandats(u)[k]))
+    .sort((a, b) => rang(a) - rang(b) || a.nom.localeCompare(b.nom, 'fr'));
+}
+const espaceDe = (r) => (r.espace && E.ESPACES[r.espace] ? r.espace : 'ville');
+const peutVoir = (user, r) => E.espacesDe(user).includes(espaceDe(r));
+const libelleConflit = (user) => (r) => (peutVoir(user, r) ? r.objet : `occupé – ${E.de(espaceDe(r)).court}`);
+/** Collectivités demandées (?espace=ville|ccltb|tous), limitées à celles de la personne. */
+function espacesDemandes(user, q) {
+  const miens = E.espacesDe(user);
+  return miens.includes(q) ? [q] : miens;
+}
 
 function enrichir(r) {
   const lieu = A.lieuTexte(r);
-  const desc = [r.interlocuteurs ? `Avec : ${r.interlocuteurs}` : '', r.note || '', 'Rendez-vous calé par le Cabinet du Maire – Ville de Tonnerre.'].filter(Boolean).join('\n\n');
-  return { ...r, lieuTexte: lieu, description: desc };
+  const desc = [r.interlocuteurs ? `Avec : ${r.interlocuteurs}` : '', r.note || '', `Rendez-vous calé par ${E.de(espaceDe(r)).cabinet.replace(/^Le /, 'le ')} – ${E.de(espaceDe(r)).nom}.`].filter(Boolean).join('\n\n');
+  return { ...r, espace: espaceDe(r), lieuTexte: lieu, description: desc };
 }
 const icsSig = (rdvId, userId) => sign(`ics:${rdvId}:${userId}`);
 const icsUrl = (rdvId, userId) => `${APP_URL()}/ics/${rdvId}/${userId}/${icsSig(rdvId, userId)}`;
@@ -218,11 +243,11 @@ async function envoyer(r, elu, etat) {
   const e = enrichir(r);
   const destinataire = { nom: nomComplet(elu), email: elu.emailInvit || elu.email };
   const method = etat === 'annule' ? 'CANCEL' : 'REQUEST';
-  const content = ICS.invitation(e, destinataire, ORGANISATEUR(), method);
+  const content = ICS.invitation(e, destinataire, ORGANISATEUR(e.espace), method);
   const piece = r.pieceId && etat !== 'annule' ? await db.get('pieces', r.pieceId) : null;
   const m = C.rdv(etat, e, { civilite: elu.civilite, nom: elu.civilite ? elu.nom : nomComplet(elu), agenda: elu.agenda || 'autre' }, icsUrl(r.id, elu.id), piece && piece.name);
   try {
-    const out = await mail.send({ to: destinataire.email, ...m, ics: { method, content }, pieces: piece ? [piece] : [] });
+    const out = await mail.send({ to: destinataire.email, from: E.de(e.espace).from(), ...m, ics: { method, content }, pieces: piece ? [piece] : [] });
     return { userId: elu.id, nom: nomComplet(elu), ok: true, envoye: out.sent };
   } catch (err) {
     console.error('[envoi]', err.message);
@@ -230,7 +255,9 @@ async function envoyer(r, elu, etat) {
   }
 }
 
-function lireRdv(b) {
+function lireRdv(b, user, users) {
+  const espace = E.IDS.includes(b.espace) ? b.espace : 'ville';
+  if (!E.espacesDe(user).includes(espace)) throw fail(403, 'Vous ne pouvez pas caler de rendez-vous pour cette collectivité.');
   const objet = clean(b.objet, 160);
   const eluIds = [...new Set((b.eluIds || []).map(String))];
   if (!objet) throw fail(400, 'L’objet est obligatoire.');
@@ -238,9 +265,16 @@ function lireRdv(b) {
   if (!D.isDay(b.date) || !D.isTime(b.heure)) throw fail(400, 'Date ou heure invalide.');
   const duree = Number(b.duree);
   if (!(duree >= 15 && duree <= 720)) throw fail(400, 'Durée invalide.');
-  const lieu = ['reunion', 'cm', 'autre'].includes(b.lieu) ? b.lieu : 'reunion';
+  for (const id of eluIds) {
+    const u = users.find((x) => x.id === id);
+    if (!u || u.role !== 'elu') throw fail(400, 'Élu introuvable.');
+    if (!E.mandats(u)[espace]) throw fail(400, `${nomComplet(u)} n’a pas de mandat ${E.de(espace).court}.`);
+  }
+  const lieux = Object.keys(E.de(espace).lieux);
+  if (b.lieu !== 'autre' && !lieux.includes(b.lieu)) throw fail(400, 'Choisissez un lieu.');
+  const lieu = b.lieu;
   if (lieu === 'autre' && !clean(b.lieuAutre)) throw fail(400, 'Précisez le lieu.');
-  return { objet, eluIds, debut: `${b.date}T${b.heure}`, duree, lieu, lieuAutre: lieu === 'autre' ? clean(b.lieuAutre, 160) : '',
+  return { espace, objet, eluIds, debut: `${b.date}T${b.heure}`, duree, lieu, lieuAutre: lieu === 'autre' ? clean(b.lieuAutre, 160) : '',
     interlocuteurs: clean(b.interlocuteurs, 300), note: clean(b.note, 2000) };
 }
 
@@ -256,19 +290,23 @@ async function enregistrerPiece(p) {
 /* ---------------- Cabinet : planning, créneaux, rendez-vous ---------------- */
 app.get('/api/planning', auth(CABINET), async (req, res) => {
   const lundi = D.mondayOf(D.isDay(req.query.semaine) ? req.query.semaine : D.todayParis());
+  const espaces = espacesDemandes(req.user, req.query.espace);
   const { users, ponctuelles, absences, rdvs } = await contexte();
   const jours = [...Array(7)].map((_, i) => D.addDays(lundi, i));
-  const elus = elusActifs(users).map((u) => ({
-    id: u.id, nom: nomComplet(u), fonction: u.fonction, agenda: u.agenda,
+  const elus = elusActifs(users, espaces).map((u) => ({
+    id: u.id, nom: nomComplet(u), fonction: fonctionsDe(u, espaces), agenda: u.agenda, espaces: Object.keys(E.mandats(u)),
     jours: jours.map((date) => ({
       date,
       absent: A.estAbsent(absences, u.id, date),
       dispos: A.dispos(u, ponctuelles, date).map(([s, e]) => ({ debut: D.fromMin(s), fin: D.fromMin(e) })),
       rdvs: rdvs.filter((r) => r.statut !== 'annule' && r.eluIds.includes(u.id) && r.debut.slice(0, 10) === date)
-        .sort((a, b) => a.debut.localeCompare(b.debut)).map((r) => ({ id: r.id, heure: r.debut.slice(11), objet: r.objet }))
+        .sort((a, b) => a.debut.localeCompare(b.debut))
+        .map((r) => (peutVoir(req.user, r)
+          ? { id: r.id, heure: r.debut.slice(11), objet: r.objet, espace: espaceDe(r) }
+          : { heure: r.debut.slice(11), objet: `Occupé – ${E.de(espaceDe(r)).court}`, espace: espaceDe(r), occupe: true }))
     }))
   }));
-  res.json({ lundi, jours, elus, aujourdhui: D.todayParis() });
+  res.json({ lundi, jours, elus, aujourdhui: D.todayParis(), espaces, mesEspaces: E.espacesDe(req.user) });
 });
 
 app.post('/api/creneaux', auth(CABINET), async (req, res) => {
@@ -284,24 +322,25 @@ app.post('/api/verifier', auth(CABINET), async (req, res) => {
   const { users, ponctuelles, absences, rdvs } = await contexte();
   const elus = users.filter((u) => (req.body.eluIds || []).includes(u.id));
   if (!elus.length || !D.isDay(req.body.date) || !D.isTime(req.body.heure)) return res.json({ alertes: [] });
-  res.json({ alertes: A.verifier({ elus, ponctuelles, absences, rdvs, debut: `${req.body.date}T${req.body.heure}`, duree: Number(req.body.duree) || 60, exclure: req.body.exclure }) });
+  res.json({ alertes: A.verifier({ elus, ponctuelles, absences, rdvs, debut: `${req.body.date}T${req.body.heure}`, duree: Number(req.body.duree) || 60, exclure: req.body.exclure, libelle: libelleConflit(req.user) }) });
 });
 
 function vueRdv(r, users) {
-  return { ...r, lieuTexte: A.lieuTexte(r), quand: D.libelleRdv(r.debut, r.duree),
+  return { ...r, espace: espaceDe(r), lieuTexte: A.lieuTexte(r), quand: D.libelleRdv(r.debut, r.duree),
     elus: r.eluIds.map((id) => { const u = users.find((x) => x.id === id); return { id, nom: u ? nomComplet(u) : '(compte supprimé)', envoi: (r.envois || {})[id] || null }; }) };
 }
 
 app.get('/api/rdvs', auth(CABINET), async (req, res) => {
   const { users, rdvs } = await contexte();
   const depuis = D.todayParis();
-  const liste = rdvs.filter((r) => (req.query.passes ? true : r.debut.slice(0, 10) >= depuis)).sort((a, b) => a.debut.localeCompare(b.debut));
+  const espaces = espacesDemandes(req.user, req.query.espace);
+  const liste = rdvs.filter((r) => espaces.includes(espaceDe(r)) && (req.query.passes ? true : r.debut.slice(0, 10) >= depuis)).sort((a, b) => a.debut.localeCompare(b.debut));
   res.json({ rdvs: liste.map((r) => vueRdv(r, users)) });
 });
 
 app.get('/api/rdvs/:id', auth(CABINET), async (req, res) => {
   const r = await db.get('rdvs', req.params.id);
-  if (!r) throw fail(404, 'Rendez-vous introuvable.');
+  if (!r || !peutVoir(req.user, r)) throw fail(404, 'Rendez-vous introuvable.');
   const piece = r.pieceId ? await db.get('pieces', r.pieceId) : null;
   res.json({ rdv: { ...vueRdv(r, await db.all('users')), pieceNom: piece ? piece.name : '' } });
 });
@@ -318,8 +357,8 @@ async function envoyerA(r, ids, etat, users) {
 }
 
 app.post('/api/rdvs', auth(CABINET), async (req, res) => {
-  const f = lireRdv(req.body);
   const users = await db.all('users');
+  const f = lireRdv(req.body, req.user, users);
   const id = newId();
   const pieceId = await enregistrerPiece(req.body.piece);
   let r = { id, ...f, pieceId, uid: `${id}@agenda-elus.tonnerre`, sequence: 0, statut: 'actif', creePar: nomComplet(req.user), creeLe: new Date().toISOString(), envois: {} };
@@ -333,13 +372,13 @@ app.post('/api/rdvs', auth(CABINET), async (req, res) => {
 
 app.put('/api/rdvs/:id', auth(CABINET), async (req, res) => {
   const avant = await db.get('rdvs', req.params.id);
-  if (!avant || avant.statut === 'annule') throw fail(404, 'Rendez-vous introuvable ou annulé.');
-  const f = lireRdv(req.body);
+  if (!avant || avant.statut === 'annule' || !peutVoir(req.user, avant)) throw fail(404, 'Rendez-vous introuvable ou annulé.');
   const users = await db.all('users');
+  const f = lireRdv(req.body, req.user, users);
   let pieceId = avant.pieceId;
   if (req.body.piece && req.body.piece.base64) pieceId = await enregistrerPiece(req.body.piece);
   if (req.body.retirerPiece) pieceId = null;
-  const change = ['objet', 'debut', 'duree', 'lieu', 'lieuAutre', 'interlocuteurs', 'note'].some((k) => String(f[k]) !== String(avant[k])) || pieceId !== avant.pieceId;
+  const change = ['espace', 'objet', 'debut', 'duree', 'lieu', 'lieuAutre', 'interlocuteurs', 'note'].some((k) => String(f[k]) !== String(avant[k])) || pieceId !== avant.pieceId;
   let r = { ...avant, ...f, pieceId, sequence: (avant.sequence || 0) + 1, ...(f.debut !== avant.debut || f.duree !== avant.duree ? { ancienDebut: avant.debut, ancienDuree: avant.duree } : {}), modifieLe: new Date().toISOString(), envois: { ...(avant.envois || {}) } };
   r = await db.set('rdvs', r.id, r);
   const retires = avant.eluIds.filter((x) => !f.eluIds.includes(x));
@@ -358,7 +397,7 @@ app.put('/api/rdvs/:id', auth(CABINET), async (req, res) => {
 
 app.delete('/api/rdvs/:id', auth(CABINET), async (req, res) => {
   const avant = await db.get('rdvs', req.params.id);
-  if (!avant || avant.statut === 'annule') throw fail(404, 'Rendez-vous introuvable ou déjà annulé.');
+  if (!avant || avant.statut === 'annule' || !peutVoir(req.user, avant)) throw fail(404, 'Rendez-vous introuvable ou déjà annulé.');
   const users = await db.all('users');
   let r = { ...avant, statut: 'annule', sequence: (avant.sequence || 0) + 1, annuleLe: new Date().toISOString(), annulePar: nomComplet(req.user) };
   r = await db.set('rdvs', r.id, r);
@@ -371,7 +410,7 @@ app.delete('/api/rdvs/:id', auth(CABINET), async (req, res) => {
 app.get('/api/moi/rdvs', auth(), async (req, res) => {
   const rdvs = (await db.all('rdvs')).filter((r) => r.eluIds.includes(req.user.id) && r.debut.slice(0, 10) >= D.todayParis())
     .sort((a, b) => a.debut.localeCompare(b.debut));
-  res.json({ rdvs: rdvs.map((r) => ({ id: r.id, objet: r.objet, debut: r.debut, quand: D.libelleRdv(r.debut, r.duree), lieuTexte: A.lieuTexte(r),
+  res.json({ rdvs: rdvs.map((r) => ({ id: r.id, espace: espaceDe(r), objet: r.objet, debut: r.debut, quand: D.libelleRdv(r.debut, r.duree), lieuTexte: A.lieuTexte(r),
     interlocuteurs: r.interlocuteurs, note: r.note, statut: r.statut, modifie: !!r.ancienDebut && r.ancienDebut !== r.debut,
     ancien: r.ancienDebut && r.ancienDebut !== r.debut ? D.libelleRdv(r.ancienDebut, r.ancienDuree || r.duree) : '' })) });
 });
@@ -401,9 +440,23 @@ app.get('/api/users', auth(['admin']), async (req, res) => {
   res.json({ users: users.map(publicUser), roles: ROLES, me: req.user.id });
 });
 
-function lireUser(b, partiel) {
+function lireUser(b, partiel, avant) {
   const out = {};
-  for (const k of ['civilite', 'prenom', 'nom', 'fonction', 'rattachement']) if (!partiel || k in b) out[k] = clean(b[k], 160);
+  for (const k of ['civilite', 'prenom', 'nom', 'rattachement']) if (!partiel || k in b) out[k] = clean(b[k], 160);
+  if ('fonction' in b) out.fonction = clean(b.fonction, 300);
+  if ('espace' in b) out.espace = E.IDS.includes(b.espace) ? b.espace : 'ville';
+  if ('alias' in b) {
+    out.alias = [...new Set((Array.isArray(b.alias) ? b.alias : String(b.alias || '').split(/[\s,;]+/)).map((a) => clean(a, 160).toLowerCase()).filter(Boolean))];
+    if (out.alias.some((a) => !isEmail(a))) throw fail(400, 'Adresse supplémentaire invalide.');
+  }
+  if ('mandats' in b) {
+    const prec = avant ? E.mandats(avant) : {};
+    out.mandats = {};
+    for (const k of E.IDS) {
+      const f = b.mandats && b.mandats[k] != null ? clean(b.mandats[k], 300) : null;
+      if (f) out.mandats[k] = { ...(prec[k] || { ordre: 500 }), fonction: f };
+    }
+  }
   if (!partiel || 'email' in b) {
     out.email = clean(b.email, 160).toLowerCase();
     if (!isEmail(out.email)) throw fail(400, 'Adresse e-mail invalide.');
@@ -411,6 +464,9 @@ function lireUser(b, partiel) {
   if (!partiel && !out.nom) throw fail(400, 'Le nom est obligatoire.');
   if (!partiel || 'role' in b) { if (!ROLES[b.role]) throw fail(400, 'Rôle inconnu.'); out.role = b.role; }
   if ('actif' in b) out.actif = !!b.actif;
+  const role = out.role || (avant && avant.role);
+  if (role === 'elu' && 'mandats' in b && !Object.keys(out.mandats).length) throw fail(400, 'Indiquez au moins un mandat (Ville ou CCLTB).');
+  if (role === 'secretariat' && !partiel && !out.espace) out.espace = 'ville';
   return out;
 }
 const nbAdmins = (users) => users.filter((u) => u.role === 'admin' && u.actif !== false).length;
@@ -418,7 +474,9 @@ const nbAdmins = (users) => users.filter((u) => u.role === 'admin' && u.actif !=
 app.post('/api/users', auth(['admin']), async (req, res) => {
   const f = lireUser(req.body, false);
   const users = await db.all('users');
-  if (users.some((u) => u.email === f.email)) throw fail(409, 'Cette adresse existe déjà.');
+  if (users.some((u) => [u.email, ...(u.alias || [])].includes(f.email))) throw fail(409, 'Cette adresse existe déjà.');
+  if (f.role === 'elu' && !f.mandats) throw fail(400, 'Indiquez au moins un mandat (Ville ou CCLTB).');
+  if (f.role === 'elu') f.fonction = Object.values(f.mandats).map((m) => m.fonction).join(' · '); else delete f.mandats;
   const id = newId();
   const u = await db.set('users', id, { ...f, actif: true, emailInvit: f.email, agenda: null, rappelVeille: true, creneaux: {}, ordre: 500, createdAt: new Date().toISOString() });
   if (req.body.envoyerLien) await envoyerLien(u);
@@ -428,23 +486,26 @@ app.post('/api/users', auth(['admin']), async (req, res) => {
 app.patch('/api/users/:id', auth(['admin']), async (req, res) => {
   const u = await db.get('users', req.params.id);
   if (!u) throw fail(404, 'Utilisateur introuvable.');
-  const f = lireUser(req.body, true);
+  const f = lireUser(req.body, true, u);
   const users = await db.all('users');
-  if (f.email && users.some((x) => x.email === f.email && x.id !== u.id)) throw fail(409, 'Cette adresse est déjà utilisée.');
+  const autres = users.filter((x) => x.id !== u.id).flatMap((x) => [x.email, ...(x.alias || [])]);
+  if ([f.email, ...(f.alias || [])].some((a) => a && autres.includes(a))) throw fail(409, 'Cette adresse est déjà utilisée.');
+  if (f.mandats && (f.role || u.role) === 'elu') f.fonction = Object.values(f.mandats).map((m) => m.fonction).join(' · ');
+  else delete f.mandats;
   const perdAdmin = u.role === 'admin' && ((f.role && f.role !== 'admin') || f.actif === false);
   if (perdAdmin && nbAdmins(users) <= 1) throw fail(400, 'Il doit rester au moins un administrateur.');
   const patch = { ...u, ...f };
   if (f.email && u.emailInvit === u.email) patch.emailInvit = f.email;
-  if ((f.role && f.role !== u.role) || f.actif === false) patch.sessionVersion = (u.sessionVersion || 0) + 1;
+  if ((f.role && f.role !== u.role) || f.actif === false || (f.espace && f.espace !== u.espace && u.role === 'secretariat')) patch.sessionVersion = (u.sessionVersion || 0) + 1;
   res.json({ user: publicUser(await db.set('users', u.id, patch)) });
 });
 
 async function envoyerLien(u) {
   const raw = crypto.randomBytes(32).toString('base64url');
   await db.set('tokens', crypto.createHash('sha256').update(raw).digest('hex'), { userId: u.id, exp: Date.now() + 7 * 24 * 3600000 });
-  const m = C.lienConnexion(u, `${APP_URL()}/auth?t=${raw}`);
+  const m = C.lienConnexion(u, `${APP_URL()}/auth?t=${raw}`, E.espacesDe(u)[0]);
   m.html = m.html.replace('valable 30 minutes', 'valable 7 jours');
-  return mail.send({ to: u.email, ...m });
+  return mail.send({ to: u.email, from: E.de(E.espacesDe(u)[0]).from(), ...m });
 }
 app.post('/api/users/:id/lien', auth(['admin']), async (req, res) => {
   const u = await db.get('users', req.params.id);
@@ -464,8 +525,9 @@ async function rappels() {
     const liste = rdvs.filter((r) => r.statut !== 'annule' && r.eluIds.includes(u.id) && r.debut.slice(0, 10) === demain)
       .sort((a, b) => a.debut.localeCompare(b.debut)).map(enrichir);
     if (!liste.length) continue;
-    const m = C.rappel({ civilite: u.civilite, nom: u.civilite ? u.nom : nomComplet(u) }, liste);
-    try { await mail.send({ to: u.emailInvit || u.email, ...m }); n++; } catch (e) { console.error('[rappel]', e.message); continue; }
+    const esp = liste.every((r) => r.espace === 'ccltb') ? 'ccltb' : 'ville';
+    const m = C.rappel({ civilite: u.civilite, nom: u.civilite ? u.nom : nomComplet(u) }, liste, esp);
+    try { await mail.send({ to: u.emailInvit || u.email, from: E.de(esp).from(), ...m }); n++; } catch (e) { console.error('[rappel]', e.message); continue; }
     await db.set('rappels', `${u.id}-${demain}`, { at: new Date().toISOString() });
   }
   return n;
@@ -501,6 +563,8 @@ async function demarrer() {
   }
   const n = await seed();
   if (n) console.log(`[démarrage] ${n} fiches créées d'après l'organigramme`);
+  const m = await migrer();
+  if (m) console.log(`[démarrage] extension CCLTB : ${m} fiches créées ou complétées`);
 }
 if (require.main === module) {
   demarrer().then(() => {

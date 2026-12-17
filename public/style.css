@@ -88,3 +88,13 @@ dialog{border:0;border-radius:16px;padding:0;width:min(560px,calc(100% - 32px));
 dialog::backdrop{background:rgba(30,10,14,.45)}
 dialog form{padding:24px;display:flex;flex-direction:column;gap:14px}
 @media (max-width:640px){.entete .int,.page{padding-left:16px;padding-right:16px}.titre h1{font-size:24px}}
+/* Ville / CCLTB */
+.chip.r.c{background:#1E61AF}
+.chip.o{background:#ECE8E5;color:#5A6678;border-color:#D8D1CC;cursor:default}
+.badge.esp{font-size:11px;padding:2px 8px;border-radius:999px;font-weight:700;margin-right:6px}
+.badge.esp.ville{background:#F6E3E7;color:#94243A}
+.badge.esp.ccltb{background:#E3ECF8;color:#1E61AF}
+.puce.esp-ccltb[aria-pressed="true"]{background:#1E61AF;border-color:#1E61AF}
+.filtre{margin:0 0 4px}
+.marque img.large{width:auto;height:40px}
+body.theme-ccltb{--b:#1E61AF;--bf:#174C8A;--bn:#0F2F57;--bp:#E8F0FA}

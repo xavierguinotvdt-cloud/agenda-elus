@@ -1,4 +1,4 @@
-# Agenda des élus – Ville de Tonnerre
+# Agenda des élus – Ville de Tonnerre et CCLTB
 
 Les adjoints et délégués déclarent leurs disponibilités ; le cabinet cale les rendez-vous ; chaque rendez-vous part par courriel sous forme d'invitation d'agenda (Outlook, Google Agenda, Apple Calendrier), avec mise à jour ou annulation automatique, et un rappel la veille au matin.
 
@@ -30,13 +30,15 @@ Les données sont rangées à part grâce au préfixe `agenda_`. On peut reprend
 | `BREVO_API_KEY` | à défaut du SMTP : l'invitation part en pièce jointe .ics |
 | `MAIL_FROM` | `secretariat@mairie-tonnerre.fr` (adresse validée dans Brevo) |
 | `MAIL_FROM_NAME` | `Cabinet du Maire – Ville de Tonnerre` |
+| `MAIL_FROM_CCLTB` | `contact@ccltb.fr` (facultatif, c'est la valeur par défaut ; adresse à valider dans Brevo) |
+| `MAIL_FROM_NAME_CCLTB` | `Cabinet du Président – CCLTB` (facultatif, valeur par défaut) |
 | `CRON_KEY` | une longue phrase au hasard (sert aux rappels) |
 | `PORTAIL_URL` | `https://portail-tonnerre.onrender.com` |
-| `PORTAIL_APP_ID` | `agenda` |
+| `PORTAIL_APP_ID` | l'identifiant affiché par le portail à l'ajout de l'appli (`agenda-des-elus` si le nom saisi est « Agenda des élus ») |
 | `PORTAIL_CLE_CONNECTEUR` | la clé créée à l'étape 4 |
 
 ### 4. Portail Tonnerre › Vérification › Applications › Ajouter
-- Nom : Agenda des élus ; identifiant : `agenda` ; adresse : celle de Render ; mode : connecteur (kit).
+- Nom : Agenda des élus (le portail en tire l’identifiant `agenda-des-elus`, affiché à l’ajout) ; adresse : celle de Render ; mode : connecteur (kit).
 - Rôles : `Élu`, `Secrétariat`, `Administrateur`.
 - **Décocher « administrateurs d'office »** (seules les personnes autorisées entrent).
 - Créer la clé du connecteur et la coller dans Render (`PORTAIL_CLE_CONNECTEUR`), puis « Tester ».
@@ -48,3 +50,11 @@ Deux secrets : `APP_URL` (adresse de l'appli) et `CRON_KEY` (même valeur que da
 
 ## Vérification
 `npm test` : 24 tests de bout en bout (connexion, droits, disponibilités, calage, invitation REQUEST, modification SEQUENCE+1, retrait = CANCEL, annulation, rappels, administration, portail).
+
+## Ville et CCLTB
+- Une seule fiche par élu, avec un mandat Ville, un mandat CCLTB, ou les deux (Emilie Orgel, Pascal Lenoir) : une seule saisie des disponibilités, et aucun double rendez-vous possible.
+- Chaque rendez-vous appartient à une collectivité : expéditeur, signature, couleurs et salles proposées en dépendent (Ville : salle de réunion, salle du conseil municipal ; CCLTB : salles Delprat A, Delprat B, Gamay ; « Autre » partout).
+- Secrétariat Ville (Sylvie Galand) : élus Ville ; secrétariat CCLTB (Cécile Nony, contact@ccltb.fr) : vice-présidents. Les rendez-vous de l'autre collectivité apparaissent « Occupé – Ville / CCLTB », sans détail. Administrateur : tout, avec un filtre Ville / CCLTB / Tous.
+- Au premier démarrage de cette version, l'appli ajoute une seule fois les 7 vice-présidents qui n'ont pas de fiche, le mandat CCLTB d'Emilie Orgel et de Pascal Lenoir (avec leur adresse @ccltb.fr reconnue à la connexion) et la fiche de Cécile Nony.
+- Brevo : `contact@ccltb.fr` doit figurer parmi les expéditeurs validés du compte Brevo utilisé (Expéditeurs, domaine, IP).
+- Portail Tonnerre : donner l'accès à l'agenda à Cécile Nony et aux vice-présidents.
