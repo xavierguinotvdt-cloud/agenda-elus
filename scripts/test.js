@@ -263,10 +263,10 @@ const jeton = (claims) => {
     assert.strictEqual(r.status, 200, JSON.stringify(r.data));
     rdvC = r.data.rdv.id;
     const m = outbox[n];
-    assert.strictEqual(m.from.email, 'contact@ccltb.fr');
+    assert.strictEqual(m.from.email, 'dircab@ccltb.fr');
     assert.match(m.html, /Le Cabinet du Président<br>Le Tonnerrois en Bourgogne \(CCLTB\)/);
     assert.match(m.html, /#1E61AF/);
-    assert.match(m.ics.content, /ORGANIZER;CN=Cabinet du Président – CCLTB:mailto:contact@ccltb.fr/);
+    assert.match(m.ics.content, /ORGANIZER;CN=Cabinet du Président – CCLTB:mailto:dircab@ccltb.fr/);
     assert.match(m.ics.content, /LOCATION:Salle Gamay – CCLTB/);
   });
   await t('Cécile : pas de rendez-vous Ville, pas d’élu sans mandat CCLTB, pas de salle de la Mairie', async () => {

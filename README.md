@@ -30,7 +30,7 @@ Les données sont rangées à part grâce au préfixe `agenda_`. On peut reprend
 | `BREVO_API_KEY` | à défaut du SMTP : l'invitation part en pièce jointe .ics |
 | `MAIL_FROM` | `secretariat@mairie-tonnerre.fr` (adresse validée dans Brevo) |
 | `MAIL_FROM_NAME` | `Cabinet du Maire – Ville de Tonnerre` |
-| `MAIL_FROM_CCLTB` | `contact@ccltb.fr` (facultatif, c'est la valeur par défaut ; adresse à valider dans Brevo) |
+| `MAIL_FROM_CCLTB` | `dircab@ccltb.fr` (facultatif, c'est la valeur par défaut ; adresse validée dans Brevo) |
 | `MAIL_FROM_NAME_CCLTB` | `Cabinet du Président – CCLTB` (facultatif, valeur par défaut) |
 | `CRON_KEY` | une longue phrase au hasard (sert aux rappels) |
 | `PORTAIL_URL` | `https://portail-tonnerre.onrender.com` |
@@ -56,5 +56,5 @@ Deux secrets : `APP_URL` (adresse de l'appli) et `CRON_KEY` (même valeur que da
 - Chaque rendez-vous appartient à une collectivité : expéditeur, signature, couleurs et salles proposées en dépendent (Ville : salle de réunion, salle du conseil municipal ; CCLTB : salles Delprat A, Delprat B, Gamay ; « Autre » partout).
 - Secrétariat Ville (Sylvie Galand) : élus Ville ; secrétariat CCLTB (Cécile Nony, contact@ccltb.fr) : vice-présidents. Les rendez-vous de l'autre collectivité apparaissent « Occupé – Ville / CCLTB », sans détail. Administrateur : tout, avec un filtre Ville / CCLTB / Tous.
 - Au premier démarrage de cette version, l'appli ajoute une seule fois les 7 vice-présidents qui n'ont pas de fiche, le mandat CCLTB d'Emilie Orgel et de Pascal Lenoir (avec leur adresse @ccltb.fr reconnue à la connexion) et la fiche de Cécile Nony.
-- Brevo : `contact@ccltb.fr` doit figurer parmi les expéditeurs validés du compte Brevo utilisé (Expéditeurs, domaine, IP).
+- Brevo : `dircab@ccltb.fr` doit figurer parmi les expéditeurs validés du compte Brevo utilisé (Expéditeurs, domaine, IP).
 - Portail Tonnerre : donner l'accès à l'agenda à Cécile Nony et aux vice-présidents.
