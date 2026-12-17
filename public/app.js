@@ -138,6 +138,7 @@
         h('label', { class: 'champ', for: 'ei' }, 'Adresse e-mail', email),
         h('p', { class: 'muted small', style: 'margin:0' }, 'Choisissez la boîte reliée à l’agenda indiqué ci-dessus.'),
         h('label', { class: 'case' }, rappel, 'Recevoir un rappel la veille au matin des rendez-vous du lendemain')),
+      premiere ? null : blocAbonnement(choix),
       h('div', { style: 'display:flex;justify-content:flex-end' }, h('button', { class: 'btn', type: 'button', onclick: async () => {
         try {
           const r = await api('PUT', '/api/moi/reglage', { agenda: choix, emailInvit: email.value, rappelVeille: rappel.checked });
@@ -146,6 +147,55 @@
         } catch (e) { toast(e.message); }
       } }, premiere ? 'Enregistrer et indiquer mes disponibilités →' : 'Enregistrer'))
     );
+  }
+
+  /* ---------- ÉLU : abonnement d'agenda ---------- */
+  const MODES_ABO = [
+    ['outlook', 'Outlook', [
+      'Outlook sur le web (Microsoft 365) ou le nouvel Outlook : Agenda › « Ajouter un calendrier » › « S’abonner à partir du web », collez l’adresse, donnez-lui un nom, puis « Importer ».',
+      'Outlook classique sur ordinateur : onglet Accueil › « Ajouter un calendrier » › « À partir d’Internet », collez l’adresse, puis « Oui ».',
+      'Abonné depuis Outlook sur le web, le calendrier apparaît en général aussi dans Outlook sur votre téléphone.']],
+    ['google', 'Google Agenda', [
+      'Le plus simple : le bouton « Ajouter à Google Agenda » ci-dessus, puis « Ajouter ».',
+      'Sinon, sur ordinateur : à gauche, à côté de « Autres agendas », cliquez sur « + » › « À partir de l’URL », collez l’adresse, puis « Ajouter un agenda ».',
+      'Le calendrier apparaît ensuite tout seul sur votre téléphone Android ou dans l’app Google Agenda.']],
+    ['apple', 'iPhone, iPad, Mac', [
+      'iPhone ou iPad : touchez le bouton « Ouvrir dans mon agenda » ci-dessus, puis « S’abonner ». Sinon : Réglages › Calendrier (ou Réglages › Apps › Calendrier) › Comptes › Ajouter un compte › Autre › « Ajouter un calendrier avec abonnement », collez l’adresse.',
+      'Mac : app Calendrier › menu Fichier › « Nouvel abonnement à un calendrier », collez l’adresse, puis choisissez « Toutes les heures » pour l’actualisation.']]
+  ];
+  function blocAbonnement(agenda) {
+    const corps = h('div', { style: 'display:flex;flex-direction:column;gap:12px' }, h('p', { class: 'muted', style: 'margin:0' }, 'Chargement…'));
+    const carte = h('section', { class: 'carte', id: 'abonnement' },
+      h('h2', {}, '3. M’abonner à mon agenda des élus (recommandé)'),
+      h('p', { style: 'margin:0' }, 'Ajoutez une fois pour toutes cette adresse personnelle à votre agenda : tous vos rendez-vous, Ville et CCLTB, y apparaîtront tout seuls, et leurs modifications et annulations suivront, sans rien ouvrir ni accepter. Les courriels continuent d’arriver comme avant.'),
+      corps);
+    const afficher = (a) => {
+      const champ = h('input', { type: 'text', readonly: true, value: a.https, id: 'abo', onfocus: (e) => e.target.select() });
+      const etat = a.abonne
+        ? h('div', { class: 'alerte bon' }, `Votre agenda lit bien cet abonnement${a.client ? ` (${a.client})` : ''} : dernière lecture le ${new Date(a.dernierAcces).toLocaleString('fr-FR', { dateStyle: 'long', timeStyle: 'short' })}.`)
+        : h('div', { class: 'info' }, 'Aucun agenda n’a encore lu cette adresse. Une fois l’abonnement fait, cette mention se met à jour à la première lecture par votre agenda.');
+      corps.replaceChildren(
+        etat,
+        h('label', { class: 'champ', for: 'abo' }, 'Votre adresse d’abonnement (personnelle : ne la transmettez pas)', champ),
+        h('div', { class: 'rangee' },
+          h('button', { class: 'btn sec', type: 'button', onclick: async () => {
+            try { await navigator.clipboard.writeText(a.https); toast('Adresse copiée'); } catch { champ.select(); toast('Faites Ctrl+C (ou ⌘+C) pour copier'); }
+          } }, 'Copier l’adresse'),
+          h('a', { class: 'btn sec', href: a.google, target: '_blank', rel: 'noopener' }, 'Ajouter à Google Agenda'),
+          h('a', { class: 'btn sec', href: a.webcal }, 'Ouvrir dans mon agenda (iPhone, Mac, Outlook)')),
+        ...MODES_ABO.map(([id, t, etapes]) => h('details', { open: id === agenda ? true : null },
+          h('summary', {}, h('b', {}, `Mode d’emploi : ${t}`)),
+          h('ul', { style: 'margin:8px 0 0;padding-left:20px;text-align:justify' }, etapes.map((e) => h('li', {}, e))))),
+        h('div', { class: 'info', style: 'text-align:justify' }, h('b', {}, 'Bon à savoir. '),
+          'C’est votre agenda qui vient relire l’abonnement : Outlook et l’iPhone le font en général toutes les heures environ, Google Agenda plus lentement (plusieurs heures, parfois jusqu’à une journée). Pour un rendez-vous calé le jour même, fiez-vous au courriel. ',
+          'Si vous acceptez aussi l’invitation reçue par courriel, le rendez-vous apparaîtra deux fois (dans votre agenda et dans le calendrier abonné) : une fois abonné, vous pouvez vous contenter de lire le courriel.'),
+        h('div', {}, h('button', { class: 'btn danger petit', type: 'button', onclick: async () => {
+          if (!confirm('Changer d’adresse ? L’ancienne cessera aussitôt de fonctionner : il faudra refaire l’abonnement dans votre agenda avec la nouvelle.')) return;
+          try { afficher(await api('POST', '/api/moi/abonnement/renouveler')); toast('Nouvelle adresse créée : refaites l’abonnement dans votre agenda'); } catch (e) { toast(e.message); }
+        } }, 'Changer d’adresse (si elle a été transmise par erreur)')));
+    };
+    api('GET', '/api/moi/abonnement').then(afficher).catch((e) => corps.replaceChildren(h('p', { class: 'muted', style: 'margin:0' }, e.message)));
+    return carte;
   }
 
   /* ---------- ÉLU : disponibilités ---------- */
@@ -400,6 +450,9 @@
           Object.entries(nomsEsp).map(([k, v]) => h('option', { value: k, selected: u.espace === k }, v))) : null),
       h('td', {}, u.role === 'elu' ? (AG[u.agenda] || h('span', { class: 'badge jaune' }, 'Pas encore réglé')) : '—'),
       h('td', {}, u.role === 'elu' ? (u.majDispos ? new Date(u.majDispos).toLocaleDateString('fr-FR') : 'jamais') : '—'),
+      h('td', {}, u.role !== 'elu' ? '—' : u.abonnement && u.abonnement.abonne
+        ? h('span', {}, h('span', { class: 'badge vert' }, 'Abonné'), h('br'), h('span', { class: 'muted small' }, `${u.abonnement.client ? u.abonnement.client + ', ' : ''}lu le ${new Date(u.abonnement.dernierAcces).toLocaleDateString('fr-FR')}`))
+        : h('span', { class: 'badge jaune' }, 'Non abonné')),
       h('td', { class: 'act' },
         h('button', { class: 'btn sec petit', type: 'button', onclick: () => modifier(u) }, 'Modifier'), ' ',
         h('button', { class: 'btn sec petit', type: 'button', onclick: async () => { try { const r = await api('POST', `/api/users/${u.id}/lien`); toast(r.envoye ? `Lien de connexion envoyé à ${u.email}` : 'Courriel non configuré : lien non envoyé'); } catch (e) { toast(e.message); } } }, 'Envoyer un lien'), ' ',
@@ -419,7 +472,7 @@
             if (role === 'secretariat') body.espace = f.espace.value;
             try { await api('POST', '/api/users', body); toast('Utilisateur créé'); vueUtilisateurs(); } catch (e) { toast(e.message); }
           } }, 'Créer'))),
-      h('div', { class: 'tableau' }, h('table', {}, h('thead', {}, h('tr', {}, ['Personne', 'Rôle', 'Agenda déclaré', 'Dispos mises à jour', ''].map((t) => h('th', {}, t)))), h('tbody', {}, lignes))));
+      h('div', { class: 'tableau' }, h('table', {}, h('thead', {}, h('tr', {}, ['Personne', 'Rôle', 'Agenda déclaré', 'Dispos mises à jour', 'Abonnement', ''].map((t) => h('th', {}, t)))), h('tbody', {}, lignes))));
     majForm();
   }
 

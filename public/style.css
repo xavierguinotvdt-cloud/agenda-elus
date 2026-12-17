@@ -98,3 +98,8 @@ dialog form{padding:24px;display:flex;flex-direction:column;gap:14px}
 .filtre{margin:0 0 4px}
 .marque img.large{width:auto;height:40px}
 body.theme-ccltb{--b:#1E61AF;--bf:#174C8A;--bn:#0F2F57;--bp:#E8F0FA}
+/* Abonnement d'agenda */
+#abonnement p{text-align:justify}
+#abonnement details{border:1px solid var(--bord);border-radius:12px;padding:10px 14px;font-size:14px}
+#abonnement summary{cursor:pointer}
+#abonnement input[readonly]{font-family:ui-monospace,Consolas,monospace;font-size:13px;background:var(--fond)}

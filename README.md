@@ -49,7 +49,14 @@ Le portail ouvre ou ferme l'accès. Le rôle d'un compte existant se règle dans
 Deux secrets : `APP_URL` (adresse de l'appli) et `CRON_KEY` (même valeur que dans Render). Le rappel part chaque matin vers 7 h 30 ; un élu ne le reçoit jamais deux fois. Test manuel : onglet Actions › Rappels de la veille › Run workflow.
 
 ## Vérification
-`npm test` : 24 tests de bout en bout (connexion, droits, disponibilités, calage, invitation REQUEST, modification SEQUENCE+1, retrait = CANCEL, annulation, rappels, administration, portail).
+`npm test` : 38 tests de bout en bout (connexion, droits, disponibilités, calage, invitation REQUEST, modification SEQUENCE+1, retrait = CANCEL, annulation, rappels, abonnement d'agenda, administration, Ville et CCLTB, portail).
+
+## Abonnement d'agenda
+- Chaque élu dispose, dans « Mon réglage », d'une adresse personnelle et secrète (`/abonnement/<jeton>.ics`) à ajouter une fois pour toutes dans Outlook, Google Agenda ou l'app Calendrier de l'iPhone/Mac. Tous ses rendez-vous, Ville et CCLTB (des 90 derniers jours et à venir), y apparaissent ; modifications et annulations suivent seules.
+- C'est l'agenda de l'élu qui relit l'adresse : environ toutes les heures pour Outlook et Apple, plus lentement pour Google (plusieurs heures, parfois une journée). Les courriels d'invitation restent envoyés comme avant : ils restent le canal fiable pour un rendez-vous calé le jour même.
+- Les événements de l'abonnement ont leur propre identifiant (`abo-…`) : ils ne touchent jamais au rendez-vous accepté depuis le courriel (qui apparaît alors en double ; l'élu abonné peut se contenter de lire le courriel).
+- Bouton « Changer d'adresse » : l'ancienne cesse aussitôt de fonctionner. Page Utilisateurs : colonne « Abonnement » (agenda reconnu et date de dernière lecture). L'adresse secrète n'est jamais montrée qu'à l'élu.
+- Rien à configurer dans Render : l'adresse s'appuie sur `APP_URL`.
 
 ## Ville et CCLTB
 - Une seule fiche par élu, avec un mandat Ville, un mandat CCLTB, ou les deux (Emilie Orgel, Pascal Lenoir) : une seule saisie des disponibilités, et aucun double rendez-vous possible.

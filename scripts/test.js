@@ -201,6 +201,47 @@ const jeton = (claims) => {
     assert.strictEqual(r1.data.envoyes, 1); assert.strictEqual(r2.data.envoyes, 0);
     assert.match(outbox[outbox.length - 1].html, /Visite chantier/);
   });
+  console.log('Abonnement d’agenda');
+  let abo;
+  await t('abonnement : adresse personnelle ; calendrier publié avec le rendez-vous, sans participants', async () => {
+    const a = (await req('GET', '/api/moi/abonnement', { cookie: lenoir })).data;
+    assert.match(a.https, /^http:\/\/localhost:3999\/abonnement\/[\w-]{32}\.ics$/);
+    assert.strictEqual(a.webcal, a.https.replace(/^http:/, 'webcal:'));
+    assert.ok(a.google.startsWith('https://calendar.google.com/calendar/r?cid=webcal'));
+    assert.strictEqual(a.abonne, false);
+    assert.strictEqual((await req('GET', '/api/moi/abonnement', { cookie: lenoir })).data.https, a.https, 'adresse stable');
+    abo = new URL(a.https).pathname;
+    const r = await req('GET', abo);
+    assert.strictEqual(r.status, 200);
+    assert.match(r.headers.get('content-type'), /^text\/calendar/);
+    assert.match(r.data, /METHOD:PUBLISH/); assert.match(r.data, /X-WR-CALNAME:Agenda des élus – Pascal Lenoir/);
+    assert.match(r.data, /REFRESH-INTERVAL;VALUE=DURATION:PT60M/);
+    assert.match(r.data, new RegExp(`UID:abo-${rdvId}@agenda-elus\\.tonnerre`));
+    assert.match(r.data, /LOCATION:Salle du conseil municipal/); assert.match(r.data, /CATEGORIES:Ville/);
+    assert.ok(!/ATTENDEE|ORGANIZER|METHOD:REQUEST/.test(r.data), 'pas d’invitation dans un abonnement');
+    assert.ok(r.data.split('\r\n').every((l) => Buffer.byteLength(l) <= 75));
+  });
+  await t('abonnement : lecture tracée (agenda reconnu), visible de l’administrateur sans l’adresse secrète', async () => {
+    await req('GET', abo, { headers: { 'User-Agent': 'Google-Calendar-Importer' } });
+    const brut = (await req('GET', '/api/users', { cookie: xavier })).data;
+    const l = brut.users.find((u) => u.nom === 'Lenoir');
+    assert.strictEqual(l.abonnement.abonne, true); assert.strictEqual(l.abonnement.client, 'Google Agenda');
+    assert.ok(!JSON.stringify(brut).includes(abo.slice(13, -4)), 'adresse secrète jamais exposée');
+    assert.strictEqual((await req('GET', '/api/moi', { cookie: lenoir })).data.user.abonnement.abonne, true);
+  });
+  await t('abonnement : réservé aux élus ; adresse inconnue refusée', async () => {
+    assert.strictEqual((await req('GET', '/api/moi/abonnement', { cookie: sylvie })).status, 403);
+    assert.strictEqual((await req('GET', '/abonnement/inconnu-inconnu-inconnu-inconnu.ics')).status, 404);
+    assert.strictEqual((await req('GET', '/abonnement/court.ics')).status, 404);
+  });
+  await t('abonnement : changer d’adresse coupe l’ancienne', async () => {
+    const n = (await req('POST', '/api/moi/abonnement/renouveler', { cookie: lenoir })).data;
+    assert.notStrictEqual(new URL(n.https).pathname, abo);
+    assert.strictEqual(n.abonne, false);
+    assert.strictEqual((await req('GET', abo)).status, 404);
+    abo = new URL(n.https).pathname;
+    assert.strictEqual((await req('GET', abo)).status, 200);
+  });
   await t('annuler : CANCEL à l’élu, SEQUENCE incrémentée', async () => {
     const n = outbox.length;
     const r = await req('DELETE', '/api/rdvs/' + rdvId, { cookie: sylvie });
@@ -208,6 +249,10 @@ const jeton = (claims) => {
     assert.match(outbox[n].ics.content, /METHOD:CANCEL/); assert.match(outbox[n].ics.content, /SEQUENCE:3/);
     assert.match(outbox[n].ics.content, /STATUS:CANCELLED/);
     assert.strictEqual((await req('DELETE', '/api/rdvs/' + rdvId, { cookie: sylvie })).status, 404);
+  });
+  await t('abonnement : le rendez-vous annulé disparaît de l’agenda abonné', async () => {
+    const r = await req('GET', abo);
+    assert.strictEqual(r.status, 200); assert.ok(!r.data.includes(rdvId));
   });
 
   console.log('Administration');
@@ -296,6 +341,9 @@ const jeton = (claims) => {
     assert.ok((await req('GET', '/api/rdvs?espace=ccltb', { cookie: xavier })).data.rdvs.every((r) => r.espace === 'ccltb'));
     const mes = (await req('GET', '/api/moi/rdvs', { cookie: lenoir })).data.rdvs;
     assert.ok(mes.some((r) => r.espace === 'ccltb' && r.objet === 'Bureau des VP'));
+    const ab = (await req('GET', '/api/moi/abonnement', { cookie: lenoir })).data;
+    const cal = (await req('GET', new URL(ab.https).pathname)).data;
+    assert.match(cal, /SUMMARY:Bureau des VP/); assert.match(cal, /CATEGORIES:CCLTB/);
   });
   await t('fiches : mandat obligatoire pour un élu, mandats modifiables, secrétariat rattaché', async () => {
     assert.strictEqual((await req('POST', '/api/users', { cookie: xavier, body: { prenom: 'A', nom: 'B', email: 'a.b@ccltb.fr', role: 'elu', mandats: { ville: '', ccltb: '' } } })).status, 400);

@@ -59,7 +59,13 @@ function publicUser(u) {
   return { id: u.id, civilite: u.civilite, prenom: u.prenom, nom: u.nom, email: u.email, fonction: fonctionsDe(u), rattachement: u.rattachement || '',
     mandats: E.mandats(u), espace: u.role === 'secretariat' ? (u.espace || 'ville') : null, espaces: E.espacesDe(u), alias: u.alias || [],
     role: u.role, roleLabel: ROLES[u.role], actif: u.actif !== false, agenda: u.agenda, emailInvit: u.emailInvit || u.email,
-    rappelVeille: u.rappelVeille !== false, creneaux: u.creneaux || {}, majDispos: u.majDispos || null, ordre: u.ordre ?? 999 };
+    rappelVeille: u.rappelVeille !== false, abonnement: etatAbonnement(u), creneaux: u.creneaux || {}, majDispos: u.majDispos || null, ordre: u.ordre ?? 999 };
+}
+
+/** État de l'abonnement d'agenda, sans l'adresse secrète (qui n'est montrée qu'à l'élu lui-même). */
+function etatAbonnement(u) {
+  const a = u.abonnement || {};
+  return { abonne: !!a.dernierAcces, dernierAcces: a.dernierAcces || null, client: a.client || '' };
 }
 
 /* ---------------- Session (cookie signé, sans dépendance) ---------------- */
@@ -423,13 +429,65 @@ app.post('/api/moi/rdvs/:id/renvoyer', auth(), async (req, res) => {
   res.json({ ok: true, message: `Invitation renvoyée à ${req.user.emailInvit || req.user.email}.` });
 });
 
+/* ---------------- Abonnement d'agenda (adresse personnelle et secrète par élu) ---------------- */
+const ABO_PASSE_JOURS = 90; // rendez-vous passés conservés dans l'abonnement
+const nouveauJeton = () => crypto.randomBytes(24).toString('base64url');
+function adressesAbonnement(jeton) {
+  const https = `${APP_URL()}/abonnement/${jeton}.ics`;
+  const webcal = https.replace(/^https?:/, 'webcal:');
+  return { https, webcal, google: `https://calendar.google.com/calendar/r?cid=${encodeURIComponent(webcal)}` };
+}
+function clientDe(ua) {
+  ua = String(ua || '');
+  if (/Google/i.test(ua)) return 'Google Agenda';
+  if (/Microsoft|Outlook|Exchange/i.test(ua)) return 'Outlook';
+  if (/iOS|iPhone|iPad|Mac ?OS|CalendarAgent|dataaccessd|CFNetwork/i.test(ua)) return 'Apple Calendrier';
+  return '';
+}
+async function jetonDe(u) {
+  if (u.abonnement && u.abonnement.jeton) return u;
+  return db.set('users', u.id, { ...u, abonnement: { jeton: nouveauJeton(), creeLe: new Date().toISOString() } });
+}
+
+app.get('/api/moi/abonnement', auth(['elu']), async (req, res) => {
+  const u = await jetonDe(req.user);
+  res.json({ ...adressesAbonnement(u.abonnement.jeton), ...etatAbonnement(u) });
+});
+
+app.post('/api/moi/abonnement/renouveler', auth(['elu']), async (req, res) => {
+  const u = await db.set('users', req.user.id, { ...req.user, abonnement: { jeton: nouveauJeton(), creeLe: new Date().toISOString() } });
+  await db.set('journal', newId(), { at: new Date().toISOString(), qui: nomComplet(req.user), action: 'Adresse d’abonnement changée' });
+  res.json({ ...adressesAbonnement(u.abonnement.jeton), ...etatAbonnement(u) });
+});
+
+app.get('/abonnement/:jeton', async (req, res) => {
+  const jeton = String(req.params.jeton).replace(/\.ics$/i, '');
+  const users = await db.all('users');
+  const u = jeton.length >= 20 ? users.find((x) => x.abonnement && x.abonnement.jeton && safeEq(x.abonnement.jeton, jeton)) : null;
+  if (!u || u.actif === false || u.role !== 'elu') return res.status(404).type('text').send('Adresse d’abonnement inconnue ou remplacée.');
+  const depuis = D.addDays(D.todayParis(), -ABO_PASSE_JOURS);
+  const rdvs = (await db.all('rdvs'))
+    .filter((r) => r.statut !== 'annule' && (r.eluIds || []).includes(u.id) && r.debut.slice(0, 10) >= depuis)
+    .sort((a, b) => a.debut.localeCompare(b.debut))
+    .map((r) => { const e = enrichir(r); return { ...e, categorie: E.de(e.espace).court }; });
+  // trace de lecture (au plus une écriture par heure, pour ménager Firestore)
+  const a = u.abonnement;
+  const client = clientDe(req.headers['user-agent']) || a.client || '';
+  if (!a.dernierAcces || Date.now() - Date.parse(a.dernierAcces) > 3600000 || client !== (a.client || '')) {
+    await db.set('users', u.id, { ...u, abonnement: { ...a, dernierAcces: new Date().toISOString(), client } });
+  }
+  const nom = `Agenda des élus – ${nomComplet(u)}`;
+  res.set({ 'Content-Type': 'text/calendar; charset=utf-8', 'Content-Disposition': 'inline; filename="agenda-elus.ics"', 'Cache-Control': 'private, max-age=300', 'X-Robots-Tag': 'noindex' });
+  res.send(ICS.calendrier(rdvs, { nom }));
+});
+
 /* Fichier d'invitation (lien de secours dans le courriel) */
 app.get('/ics/:rdvId/:userId/:sig', async (req, res) => {
   if (!safeEq(icsSig(req.params.rdvId, req.params.userId), req.params.sig)) return res.status(404).send('Lien invalide.');
   const [r, u] = await Promise.all([db.get('rdvs', req.params.rdvId), db.get('users', req.params.userId)]);
   if (!r || !u) return res.status(404).send('Rendez-vous introuvable.');
   const method = r.statut === 'annule' || !r.eluIds.includes(u.id) ? 'CANCEL' : 'REQUEST';
-  const ics = ICS.invitation(enrichir(r), { nom: nomComplet(u), email: u.emailInvit || u.email }, ORGANISATEUR(), method);
+  const ics = ICS.invitation(enrichir(r), { nom: nomComplet(u), email: u.emailInvit || u.email }, ORGANISATEUR(espaceDe(r)), method);
   res.set({ 'Content-Type': `text/calendar; charset=utf-8; method=${method}`, 'Content-Disposition': `attachment; filename="${method === 'CANCEL' ? 'annulation' : 'invitation'}.ics"` });
   res.send(ics);
 });
